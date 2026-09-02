@@ -290,14 +290,22 @@ struct VoiceCatalogView: View {
         config.timeoutIntervalForResource = 600.0
 
         let session = URLSession(configuration: config)
+        let fm = FileManager.default
 
-        let appSupportDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-            .appendingPathComponent("VoiceGarden")
-        let sharedModelsDir = appSupportDir.appendingPathComponent("models")
-        try? FileManager.default.createDirectory(at: sharedModelsDir, withIntermediateDirectories: true)
+        // IMPORTANT: Save to the App Group container — the ONLY location both the
+        // host app AND the AudioUnit extension (speechsynthesisd) can read from.
+        guard let appGroupModelsDir = fm.containerURL(forSecurityApplicationGroupIdentifier: "group.org.voicegarden.mac")?
+                .appendingPathComponent("models") else {
+            DispatchQueue.main.async {
+                self.isDownloading[pack.id] = false
+                self.statusMessage = "Error: App Group container not accessible."
+            }
+            return
+        }
+        try? fm.createDirectory(at: appGroupModelsDir, withIntermediateDirectories: true)
 
-        let destinationModelURL = sharedModelsDir.appendingPathComponent("\(pack.id).onnx")
-        let destinationJsonURL = sharedModelsDir.appendingPathComponent("\(pack.id).onnx.json")
+        let destinationModelURL = appGroupModelsDir.appendingPathComponent("\(pack.id).onnx")
+        let destinationJsonURL = appGroupModelsDir.appendingPathComponent("\(pack.id).onnx.json")
 
         var modelRequest = URLRequest(url: modelURL)
         modelRequest.httpShouldHandleCookies = true
@@ -331,55 +339,33 @@ struct VoiceCatalogView: View {
             }
 
             do {
-                try FileManager.default.createDirectory(at: sharedModelsDir, withIntermediateDirectories: true, attributes: nil)
                 try data.write(to: destinationModelURL, options: .atomic)
 
-                // Also write model and sidecar to /tmp/VoiceGarden/models for world-readable system daemon access
-                let tmpModelsDir = URL(fileURLWithPath: "/tmp/VoiceGarden/models")
-                try? FileManager.default.createDirectory(at: tmpModelsDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o777])
-                let tmpModelURL = tmpModelsDir.appendingPathComponent("\(pack.id).onnx")
-                let tmpJsonURL = tmpModelsDir.appendingPathComponent("\(pack.id).onnx.json")
-                try? data.write(to: tmpModelURL, options: .atomic)
-
-                // Download matching .onnx.json config sidecar
+                // Download matching .onnx.json config sidecar to the same App Group dir
                 if let jsonURL = pack.jsonURL {
                     let jsonTask = session.dataTask(with: jsonURL) { jsonData, _, _ in
                         if let jsonData = jsonData {
                             try? jsonData.write(to: destinationJsonURL, options: .atomic)
-                            try? jsonData.write(to: tmpJsonURL, options: .atomic)
                         }
                     }
                     jsonTask.resume()
                 }
 
-                // Automatically register downloaded voice with system speech
-                let appSupportPlist = appSupportDir.appendingPathComponent("registered_voices.plist").path
-                let tmpPlist = "/tmp/VoiceGarden/registered_voices.plist"
-                let sharedPlist = "/Users/Shared/VoiceGarden/registered_voices.plist"
-
-                for plistPath in [tmpPlist, appSupportPlist, sharedPlist] {
-                    let parentDir = (plistPath as NSString).deletingLastPathComponent
-                    try? FileManager.default.createDirectory(atPath: parentDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o777])
-                    var list = (NSArray(contentsOfFile: plistPath) as? [String]) ?? []
-                    if !list.contains(pack.id) {
-                        list.append(pack.id)
-                        (list as NSArray).write(toFile: plistPath, atomically: true)
-                    }
-                }
-
+                // Register voice with App Group defaults (voiceID|langTag format)
+                let langTag = self.resolveLanguageTagFromJSON(at: destinationJsonURL, voiceID: pack.id)
+                let entry = "\(pack.id)|\(langTag)"
                 if let groupDefaults = UserDefaults(suiteName: "group.org.voicegarden.mac") {
-                    var registered = groupDefaults.array(forKey: "voices") as? [String] ?? []
-                    if !registered.contains(pack.id) {
-                        registered.append(pack.id)
-                        groupDefaults.set(registered, forKey: "voices")
-                        groupDefaults.set(registered, forKey: "registered_system_voices")
-                    }
+                    var registered = (groupDefaults.array(forKey: "voices") as? [String]) ?? []
+                    registered.removeAll { $0 == pack.id || $0.hasPrefix("\(pack.id)|") }
+                    registered.append(entry)
+                    groupDefaults.set(registered, forKey: "voices")
+                    groupDefaults.synchronize()
                 }
 
                 DispatchQueue.main.async {
                     self.isDownloading[pack.id] = false
                     self.refreshInstalledStatus()
-                    self.statusMessage = "\(pack.name) installed successfully!"
+                    self.statusMessage = "\(pack.name) installed and registered [\(langTag)]!"
                     AVSpeechSynthesisProviderVoice.updateSpeechVoices()
                 }
             } catch {
@@ -391,6 +377,33 @@ struct VoiceCatalogView: View {
         }
 
         task.resume()
+    }
+
+    /// Resolves BCP-47 tag from a .onnx.json file, or falls back to parsing the voice ID.
+    private func resolveLanguageTagFromJSON(at jsonURL: URL, voiceID: String) -> String {
+        if let jsonData = try? Data(contentsOf: jsonURL),
+           let jsonDict = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any] {
+            if let langObj = jsonDict["language"] as? [String: Any],
+               let code = langObj["code"] as? String, !code.isEmpty {
+                let parts = code.replacingOccurrences(of: "_", with: "-").components(separatedBy: "-")
+                if parts.count >= 2 { return "\(parts[0].lowercased())-\(parts[1].uppercased())" }
+                return code
+            }
+            if let espeakObj = jsonDict["espeak"] as? [String: Any],
+               let v = espeakObj["voice"] as? String, !v.isEmpty {
+                let parts = v.replacingOccurrences(of: "_", with: "-").components(separatedBy: "-")
+                if parts.count >= 2 { return "\(parts[0].lowercased())-\(parts[1].uppercased())" }
+            }
+        }
+        let components = voiceID.components(separatedBy: "-")
+        if components.count >= 2 {
+            let lang = components[0].replacingOccurrences(of: "_", with: "-")
+            let parts = lang.components(separatedBy: "-")
+            if parts.count >= 2 && parts[0].count == 2 && parts[1].count == 2 {
+                return "\(parts[0].lowercased())-\(parts[1].uppercased())"
+            }
+        }
+        return "en-US"
     }
 
     private func deleteAndUnregisterVoice(_ pack: VoiceModelPack) {

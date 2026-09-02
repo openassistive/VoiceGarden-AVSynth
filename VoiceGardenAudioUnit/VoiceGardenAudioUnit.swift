@@ -112,21 +112,21 @@ public class VoiceGardenAudioUnit: AVSpeechSynthesisProviderAudioUnit {
         }
     }
 
-    /// Shared directory path for downloaded models and configuration.
+    /// Model directory — MUST use App Group container so both the host app and
+    /// the AudioUnit extension (running under speechsynthesisd) can access it.
     private var sharedModelsDirectory: URL {
-        let appSupportModels = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-            .appendingPathComponent("VoiceGarden/models")
-        if FileManager.default.fileExists(atPath: appSupportModels.path) {
-            return appSupportModels
-        }
-        let sharedURL = URL(fileURLWithPath: "/Users/Shared/VoiceGarden/models")
-        if FileManager.default.fileExists(atPath: sharedURL.path) {
-            return sharedURL
-        }
+        // Primary: App Group container — accessible by both host app and .appex
         if let containerURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupIdentifier) {
-            return containerURL.appendingPathComponent("models")
+            let modelsURL = containerURL.appendingPathComponent("models")
+            if FileManager.default.fileExists(atPath: modelsURL.path) {
+                return modelsURL
+            }
+            // Even if the dir doesn't exist yet, return it — write will create it
+            return modelsURL
         }
-        return appSupportModels
+        // Fallback (will only work in host app, not extension)
+        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+            .appendingPathComponent("VoiceGarden/models")
     }
 
     private let groupDefaults = UserDefaults(suiteName: "group.org.voicegarden.mac")
@@ -239,43 +239,77 @@ public class VoiceGardenAudioUnit: AVSpeechSynthesisProviderAudioUnit {
     /// Handle a synthesis request from AVSpeechSynthesizer / VoiceOver / macOS.
     public override func synthesizeSpeechRequest(_ request: AVSpeechSynthesisProviderRequest) {
         self.isCancelled = false
+        self.currentPCMBuffer = nil
+        self.framePosition = 0
 
         let voiceID = request.voice.identifier
         let text = request.ssmlRepresentation
-        let isSSML = true
 
-        // Resolve ONNX model path
-        let modelFileName = voiceID.replacingOccurrences(of: "org.voicegarden.mac.voice.", with: "").replacingOccurrences(of: "org.voicegarden.voice.", with: "")
-        let modelPath = sharedModelsDirectory.appendingPathComponent("\(modelFileName).onnx").path
+        // Resolve ONNX model path from the App Group container
+        let cleanID = voiceID
+            .replacingOccurrences(of: "org.voicegarden.mac.voice.", with: "")
+            .replacingOccurrences(of: "org.voicegarden.voice.", with: "")
+        let modelPath = sharedModelsDirectory.appendingPathComponent("\(cleanID).onnx").path
+
+        NSLog("[VoiceGardenAudioUnit] synthesizeSpeechRequest: voice=%@ modelPath=%@", cleanID, modelPath)
+
+        guard FileManager.default.fileExists(atPath: modelPath) else {
+            NSLog("[VoiceGardenAudioUnit] ERROR: Model not found at %@", modelPath)
+            // Signal completion immediately so the system doesn't hang
+            speechSynthesisOutputMetadataBlock?([], request)
+            return
+        }
 
         guard let engine = VoiceGardenEngine(modelPath: modelPath) else {
+            NSLog("[VoiceGardenAudioUnit] ERROR: Failed to load engine for %@", modelPath)
+            speechSynthesisOutputMetadataBlock?([], request)
             return
         }
         self.currentEngine = engine
 
-        var sampleOffset: Int = 0
+        // Accumulate all PCM samples from floravox then hand off to render block
+        var allSamples: [Float] = []
+        var markers: [AVSpeechSynthesisMarker] = []
 
         _ = engine.synthesize(
             input: text,
-            isSSML: isSSML,
+            isSSML: true,
             options: VoiceGardenSynthesisOptions(rate: 1.0, pitch: 1.0, volume: 1.0),
             audioHandler: { [weak self] pcmBuffer in
                 guard let self = self, !self.isCancelled else { return }
-                sampleOffset += pcmBuffer.count
+                allSamples.append(contentsOf: pcmBuffer)
             },
             markerHandler: { [weak self] marker in
                 guard let self = self, !self.isCancelled else { return }
-
+                let sampleOffset = allSamples.count
                 let range = NSRange(location: Int(marker.char_offset), length: Int(marker.char_length))
-                let sysMarker = AVSpeechSynthesisMarker(
+                markers.append(AVSpeechSynthesisMarker(
                     markerType: .word,
                     forTextRange: range,
                     atByteSampleOffset: sampleOffset
-                )
-
-                self.speechSynthesisOutputMetadataBlock?([sysMarker], request)
+                ))
             }
         )
+
+        guard !isCancelled, !allSamples.isEmpty else { return }
+
+        // Pack all samples into a single AVAudioPCMBuffer for the render block
+        let frameCount = AVAudioFrameCount(allSamples.count)
+        if let pcmBuffer = AVAudioPCMBuffer(pcmFormat: self.format, frameCapacity: frameCount) {
+            pcmBuffer.frameLength = frameCount
+            let channelData = pcmBuffer.floatChannelData![0]
+            for (i, sample) in allSamples.enumerated() {
+                channelData[i] = sample
+            }
+            self.currentPCMBuffer = pcmBuffer
+            self.framePosition = 0
+            NSLog("[VoiceGardenAudioUnit] Synthesis complete: %d frames ready for playback", frameCount)
+        }
+
+        // Deliver word markers to the system
+        if !markers.isEmpty {
+            speechSynthesisOutputMetadataBlock?(markers, request)
+        }
     }
 
     /// Cancel active speech synthesis request immediately.
