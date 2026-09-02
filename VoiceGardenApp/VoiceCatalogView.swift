@@ -380,9 +380,7 @@ struct VoiceCatalogView: View {
                     self.isDownloading[pack.id] = false
                     self.refreshInstalledStatus()
                     self.statusMessage = "\(pack.name) installed successfully!"
-                    DispatchQueue.global(qos: .userInitiated).async {
-                        AVSpeechSynthesisProviderVoice.updateSpeechVoices()
-                    }
+                    AVSpeechSynthesisProviderVoice.updateSpeechVoices()
                 }
             } catch {
                 DispatchQueue.main.async {

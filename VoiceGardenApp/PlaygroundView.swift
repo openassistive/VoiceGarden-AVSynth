@@ -256,11 +256,9 @@ struct PlaygroundView: View {
 
         statusText = "Registering '\(voice.name)' with macOS System Speech Services..."
         ExtensionManager.shared.ensureExtensionEnabled { success, _ in
-            DispatchQueue.global(qos: .userInitiated).async {
+            DispatchQueue.main.async {
                 AVSpeechSynthesisProviderVoice.updateSpeechVoices()
-                DispatchQueue.main.async {
-                    self.statusText = "Registered '\(voice.name)' with macOS System Speech Services!"
-                }
+                self.statusText = "Registered '\(voice.name)' with macOS System Speech Services!"
             }
         }
     }
