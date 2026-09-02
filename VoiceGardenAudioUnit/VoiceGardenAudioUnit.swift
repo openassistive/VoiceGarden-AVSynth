@@ -127,6 +127,27 @@ public class VoiceGardenAudioUnit: AVSpeechSynthesisProviderAudioUnit {
 
     private let groupDefaults = UserDefaults(suiteName: "group.org.voicegarden.mac")
 
+    /// Helper to extract BCP-47 language tag from voice ID (e.g. en_GB-aru-medium -> en-GB)
+    private func extractLanguageTag(from id: String) -> String {
+        let clean = id.replacingOccurrences(of: "org.voicegarden.mac.voice.", with: "")
+                      .replacingOccurrences(of: "org.voicegarden.voice.", with: "")
+                      .replacingOccurrences(of: "cloud-", with: "")
+        let components = clean.components(separatedBy: "-")
+        if components.count >= 2 {
+            let candidate = (components[0] + "-" + components[1]).replacingOccurrences(of: "_", with: "-")
+            if candidate.count >= 5 && candidate.contains("-") {
+                return candidate
+            }
+        }
+        if components.count >= 1 {
+            let first = components[0].replacingOccurrences(of: "_", with: "-")
+            if first.count == 2 {
+                return "\(first.lowercased())-\(first.uppercased())"
+            }
+        }
+        return "en-US"
+    }
+
     /// List of user-registered VoiceGarden voices visible to macOS accessibility.
     public override var speechVoices: [AVSpeechSynthesisProviderVoice] {
         get {
@@ -140,23 +161,28 @@ public class VoiceGardenAudioUnit: AVSpeechSynthesisProviderAudioUnit {
                 rawVoices.append(contentsOf: groupSysVoices)
             }
 
-            // 2. Read Application Support Plist File
+            // 2. Read /tmp/VoiceGarden/registered_voices.plist (World-readable)
+            if let plistArray = NSArray(contentsOfFile: "/tmp/VoiceGarden/registered_voices.plist") as? [String] {
+                rawVoices.append(contentsOf: plistArray)
+            }
+
+            // 3. Read Application Support Plist File
             let appSupportPlist = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
                 .appendingPathComponent("VoiceGarden/registered_voices.plist").path
             if let plistArray = NSArray(contentsOfFile: appSupportPlist) as? [String] {
                 rawVoices.append(contentsOf: plistArray)
             }
 
-            // 3. Read Shared Plist File (/Users/Shared/VoiceGarden/registered_voices.plist)
+            // 4. Read Shared Plist File (/Users/Shared/VoiceGarden/registered_voices.plist)
             if let plistArray = NSArray(contentsOfFile: "/Users/Shared/VoiceGarden/registered_voices.plist") as? [String] {
                 rawVoices.append(contentsOf: plistArray)
             }
 
-            // 4. Scan models directory (Application Support & /Users/Shared/VoiceGarden/models) for .onnx models
+            // 5. Scan models directories (/tmp/VoiceGarden/models, Application Support, /Users/Shared/VoiceGarden/models)
             let fm = FileManager.default
             let appSupportModels = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
                 .appendingPathComponent("VoiceGarden/models").path
-            for dir in [appSupportModels, "/Users/Shared/VoiceGarden/models"] {
+            for dir in ["/tmp/VoiceGarden/models", appSupportModels, "/Users/Shared/VoiceGarden/models"] {
                 if let files = try? fm.contentsOfDirectory(atPath: dir) {
                     for file in files where file.hasSuffix(".onnx") {
                         let voiceName = (file as NSString).deletingPathExtension
@@ -175,16 +201,19 @@ public class VoiceGardenAudioUnit: AVSpeechSynthesisProviderAudioUnit {
             }
 
             if uniqueIDs.isEmpty {
-                uniqueIDs.append("default")
+                uniqueIDs.append("en-US-AIGenerate1Neural")
             }
+
+            NSLog("[VoiceGardenAudioUnit] speechVoices called by system speech daemon. Returning %ld voices: %@", uniqueIDs.count, uniqueIDs)
 
             return uniqueIDs.map { cleanID in
                 let displayName = cleanID.replacingOccurrences(of: "cloud-", with: "").capitalized
+                let langTag = extractLanguageTag(from: cleanID)
                 return AVSpeechSynthesisProviderVoice(
                     name: "VoiceGarden \(displayName)",
                     identifier: "org.voicegarden.mac.voice.\(cleanID)",
-                    primaryLanguages: ["en-US"],
-                    supportedLanguages: ["en-US"]
+                    primaryLanguages: [langTag],
+                    supportedLanguages: [langTag]
                 )
             }
         }

@@ -334,22 +334,37 @@ struct VoiceCatalogView: View {
                 try FileManager.default.createDirectory(at: sharedModelsDir, withIntermediateDirectories: true, attributes: nil)
                 try data.write(to: destinationModelURL, options: .atomic)
 
+                // Also write model and sidecar to /tmp/VoiceGarden/models for world-readable system daemon access
+                let tmpModelsDir = URL(fileURLWithPath: "/tmp/VoiceGarden/models")
+                try? FileManager.default.createDirectory(at: tmpModelsDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o777])
+                let tmpModelURL = tmpModelsDir.appendingPathComponent("\(pack.id).onnx")
+                let tmpJsonURL = tmpModelsDir.appendingPathComponent("\(pack.id).onnx.json")
+                try? data.write(to: tmpModelURL, options: .atomic)
+
                 // Download matching .onnx.json config sidecar
                 if let jsonURL = pack.jsonURL {
                     let jsonTask = session.dataTask(with: jsonURL) { jsonData, _, _ in
                         if let jsonData = jsonData {
                             try? jsonData.write(to: destinationJsonURL, options: .atomic)
+                            try? jsonData.write(to: tmpJsonURL, options: .atomic)
                         }
                     }
                     jsonTask.resume()
                 }
 
                 // Automatically register downloaded voice with system speech
-                let plistPath = appSupportDir.appendingPathComponent("registered_voices.plist").path
-                var list = (NSArray(contentsOfFile: plistPath) as? [String]) ?? []
-                if !list.contains(pack.id) {
-                    list.append(pack.id)
-                    (list as NSArray).write(toFile: plistPath, atomically: true)
+                let appSupportPlist = appSupportDir.appendingPathComponent("registered_voices.plist").path
+                let tmpPlist = "/tmp/VoiceGarden/registered_voices.plist"
+                let sharedPlist = "/Users/Shared/VoiceGarden/registered_voices.plist"
+
+                for plistPath in [tmpPlist, appSupportPlist, sharedPlist] {
+                    let parentDir = (plistPath as NSString).deletingLastPathComponent
+                    try? FileManager.default.createDirectory(atPath: parentDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o777])
+                    var list = (NSArray(contentsOfFile: plistPath) as? [String]) ?? []
+                    if !list.contains(pack.id) {
+                        list.append(pack.id)
+                        (list as NSArray).write(toFile: plistPath, atomically: true)
+                    }
                 }
 
                 if let groupDefaults = UserDefaults(suiteName: "group.org.voicegarden.mac") {

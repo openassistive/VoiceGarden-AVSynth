@@ -241,12 +241,12 @@ struct PlaygroundView: View {
         try? fm.createDirectory(at: appSupportDir, withIntermediateDirectories: true)
 
         let appSupportPlist = appSupportDir.appendingPathComponent("registered_voices.plist").path
+        let tmpPlist = "/tmp/VoiceGarden/registered_voices.plist"
         let sharedPlist = "/Users/Shared/VoiceGarden/registered_voices.plist"
 
-        for plistPath in [appSupportPlist, sharedPlist] {
-            if let parent = URL(string: plistPath)?.deletingLastPathComponent().path {
-                try? fm.createDirectory(atPath: parent, withIntermediateDirectories: true)
-            }
+        for plistPath in [tmpPlist, appSupportPlist, sharedPlist] {
+            let parentDir = (plistPath as NSString).deletingLastPathComponent
+            try? fm.createDirectory(atPath: parentDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o777])
             var list = (NSArray(contentsOfFile: plistPath) as? [String]) ?? []
             if !list.contains(voice.id) {
                 list.append(voice.id)
