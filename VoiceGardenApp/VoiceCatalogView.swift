@@ -348,6 +348,24 @@ struct VoiceCatalogView: View {
                     jsonTask.resume()
                 }
 
+                // Automatically register downloaded voice with system speech
+                let sharedDir = "/Users/Shared/VoiceGarden"
+                let plistPath = "\(sharedDir)/registered_voices.plist"
+                var list = (NSArray(contentsOfFile: plistPath) as? [String]) ?? []
+                if !list.contains(pack.id) {
+                    list.append(pack.id)
+                    (list as NSArray).write(toFile: plistPath, atomically: true)
+                }
+
+                if let groupDefaults = UserDefaults(suiteName: "group.org.voicegarden.mac") {
+                    var registered = groupDefaults.array(forKey: "voices") as? [String] ?? []
+                    if !registered.contains(pack.id) {
+                        registered.append(pack.id)
+                        groupDefaults.set(registered, forKey: "voices")
+                        groupDefaults.set(registered, forKey: "registered_system_voices")
+                    }
+                }
+
                 DispatchQueue.main.async {
                     self.isDownloading[pack.id] = false
                     self.refreshInstalledStatus()
