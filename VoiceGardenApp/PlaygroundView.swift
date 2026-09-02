@@ -227,66 +227,40 @@ struct PlaygroundView: View {
     private func registerSelectedVoiceWithSystem() {
         guard let voice = availableVoices.first(where: { $0.id == selectedVoiceID }) else { return }
 
+        // Mirror Apple's sample exactly:
+        // 1. Write voice ID to groupDefaults["voices"] (shared with AudioUnit extension)
+        // 2. Call updateSpeechVoices() directly — no Process(), no background queues
         let appGroup = "group.org.voicegarden.mac"
-        if let groupDefaults = UserDefaults(suiteName: appGroup) {
-            var registered = groupDefaults.array(forKey: "voices") as? [String]
-                ?? groupDefaults.array(forKey: "registered_system_voices") as? [String]
-                ?? []
-
-            if !registered.contains(voice.id) {
-                registered.append(voice.id)
-                groupDefaults.set(registered, forKey: "voices")
-                groupDefaults.set(registered, forKey: "registered_system_voices")
-            }
+        guard let groupDefaults = UserDefaults(suiteName: appGroup) else {
+            statusText = "Error: App Group '\(appGroup)' not accessible."
+            return
         }
 
-        let fm = FileManager.default
-        let appSupportDir = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-            .appendingPathComponent("VoiceGarden")
-        try? fm.createDirectory(at: appSupportDir, withIntermediateDirectories: true)
-
-        let appSupportPlist = appSupportDir.appendingPathComponent("registered_voices.plist").path
-        let tmpPlist = "/tmp/VoiceGarden/registered_voices.plist"
-        let sharedPlist = "/Users/Shared/VoiceGarden/registered_voices.plist"
-
-        for plistPath in [tmpPlist, appSupportPlist, sharedPlist] {
-            let parentDir = (plistPath as NSString).deletingLastPathComponent
-            try? fm.createDirectory(atPath: parentDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o777])
-            var list = (NSArray(contentsOfFile: plistPath) as? [String]) ?? []
-            if !list.contains(voice.id) {
-                list.append(voice.id)
-                (list as NSArray).write(toFile: plistPath, atomically: true)
-            }
+        var registered = (groupDefaults.array(forKey: "voices") as? [String]) ?? []
+        if !registered.contains(voice.id) {
+            registered.append(voice.id)
+            groupDefaults.set(registered, forKey: "voices")
+            groupDefaults.synchronize()
         }
 
-        statusText = "Registering '\(voice.name)' with macOS System Speech Services..."
-        DispatchQueue.global(qos: .userInitiated).async {
-            AVSpeechSynthesisProviderVoice.updateSpeechVoices()
-            DispatchQueue.main.async {
-                self.statusText = "Registered '\(voice.name)' with macOS System Speech Services!"
-            }
-        }
+        // Tell macOS the voice list has changed — exactly as Apple's sample does it
+        AVSpeechSynthesisProviderVoice.updateSpeechVoices()
+        statusText = "Registered '\(voice.name)' with macOS System Speech Services!"
     }
 
     private func checkSystemSpeechStatus() {
-        statusText = "Querying macOS System Speech Voices..."
-        DispatchQueue.global(qos: .userInitiated).async {
-            let voices = AVSpeechSynthesisVoice.speechVoices()
-            let vgVoices = voices.filter {
-                $0.identifier.lowercased().contains("voicegarden") ||
-                $0.name.lowercased().contains("voicegarden")
-            }
-            
-            DispatchQueue.main.async {
-                if vgVoices.isEmpty {
-                    self.statusText = "macOS detects \(voices.count) total system voices (0 VoiceGarden voices)."
-                    NSLog("[Diagnostic] Total system voices: %ld. None match VoiceGarden.", voices.count)
-                } else {
-                    let names = vgVoices.map { "\($0.name) [\($0.language)]" }.joined(separator: ", ")
-                    self.statusText = "✅ macOS System Speech recognizes \(vgVoices.count) VoiceGarden voice(s): \(names)"
-                    NSLog("[Diagnostic] Found VoiceGarden voices: %@", names)
-                }
-            }
+        // Read what we've actually stored in groupDefaults (what speechsynthesisd will see)
+        let appGroup = "group.org.voicegarden.mac"
+        guard let groupDefaults = UserDefaults(suiteName: appGroup) else {
+            statusText = "Error: App Group not accessible."
+            return
+        }
+        let stored = (groupDefaults.array(forKey: "voices") as? [String]) ?? []
+        if stored.isEmpty {
+            statusText = "No voices registered yet. Use 'Register for macOS System Speech' first."
+        } else {
+            statusText = "Registered \(stored.count) voice(s) in App Group: \(stored.joined(separator: ", "))"
+            NSLog("[Diagnostic] groupDefaults[voices] = %@", stored)
         }
     }
 

@@ -188,65 +188,24 @@ public class VoiceGardenAudioUnit: AVSpeechSynthesisProviderAudioUnit {
     }
 
     /// List of user-registered VoiceGarden voices visible to macOS accessibility.
+    /// Mirrors Apple's sample exactly: reads ONLY from groupDefaults["voices"].
+    /// The AudioUnit extension and the host app share this App Group, so
+    /// whatever the app writes is immediately visible here to speechsynthesisd.
     public override var speechVoices: [AVSpeechSynthesisProviderVoice] {
         get {
-            var rawVoices: [String] = []
+            let voiceIDs = (groupDefaults?.array(forKey: "voices") as? [String]) ?? []
 
-            // 1. Read AppGroup Defaults
-            if let groupVoices = groupDefaults?.value(forKey: "voices") as? [String] {
-                rawVoices.append(contentsOf: groupVoices)
-            }
-            if let groupSysVoices = groupDefaults?.value(forKey: "registered_system_voices") as? [String] {
-                rawVoices.append(contentsOf: groupSysVoices)
-            }
-
-            // 2. Read /tmp/VoiceGarden/registered_voices.plist (World-readable)
-            if let plistArray = NSArray(contentsOfFile: "/tmp/VoiceGarden/registered_voices.plist") as? [String] {
-                rawVoices.append(contentsOf: plistArray)
-            }
-
-            // 3. Read Application Support Plist File
-            let appSupportPlist = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-                .appendingPathComponent("VoiceGarden/registered_voices.plist").path
-            if let plistArray = NSArray(contentsOfFile: appSupportPlist) as? [String] {
-                rawVoices.append(contentsOf: plistArray)
-            }
-
-            // 4. Read Shared Plist File (/Users/Shared/VoiceGarden/registered_voices.plist)
-            if let plistArray = NSArray(contentsOfFile: "/Users/Shared/VoiceGarden/registered_voices.plist") as? [String] {
-                rawVoices.append(contentsOf: plistArray)
-            }
-
-            // 5. Scan models directories (/tmp/VoiceGarden/models, Application Support, /Users/Shared/VoiceGarden/models)
-            let fm = FileManager.default
-            let appSupportModels = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-                .appendingPathComponent("VoiceGarden/models").path
-            for dir in ["/tmp/VoiceGarden/models", appSupportModels, "/Users/Shared/VoiceGarden/models"] {
-                if let files = try? fm.contentsOfDirectory(atPath: dir) {
-                    for file in files where file.hasSuffix(".onnx") {
-                        let voiceName = (file as NSString).deletingPathExtension
-                        rawVoices.append(voiceName)
-                    }
-                }
-            }
-
-            // Deduplicate voices
-            var uniqueIDs: [String] = []
-            for v in rawVoices {
-                let cleanID = v.replacingOccurrences(of: "org.voicegarden.mac.voice.", with: "").replacingOccurrences(of: "org.voicegarden.voice.", with: "")
-                if !uniqueIDs.contains(cleanID) && !cleanID.isEmpty {
-                    uniqueIDs.append(cleanID)
-                }
-            }
-
-            if uniqueIDs.isEmpty {
-                NSLog("[VoiceGardenAudioUnit] speechVoices called: No registered voices found. Returning empty array.")
+            if voiceIDs.isEmpty {
+                NSLog("[VoiceGardenAudioUnit] speechVoices: no registered voices in groupDefaults['voices'].")
                 return []
             }
 
-            NSLog("[VoiceGardenAudioUnit] speechVoices called by system speech daemon. Returning %ld voices: %@", uniqueIDs.count, uniqueIDs)
+            NSLog("[VoiceGardenAudioUnit] speechVoices: returning %ld voices: %@", voiceIDs.count, voiceIDs)
 
-            return uniqueIDs.compactMap { cleanID in
+            return voiceIDs.compactMap { voiceID in
+                let cleanID = voiceID
+                    .replacingOccurrences(of: "org.voicegarden.mac.voice.", with: "")
+                    .replacingOccurrences(of: "org.voicegarden.voice.", with: "")
                 guard !cleanID.isEmpty else { return nil }
                 let langTag = self.extractLanguageTag(from: cleanID)
                 
