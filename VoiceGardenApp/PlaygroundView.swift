@@ -223,15 +223,28 @@ struct PlaygroundView: View {
         guard let voice = availableVoices.first(where: { $0.id == selectedVoiceID }) else { return }
 
         let appGroup = "group.org.voicegarden.mac"
-        guard let groupDefaults = UserDefaults(suiteName: appGroup) else { return }
-        var registered = groupDefaults.array(forKey: "voices") as? [String]
-            ?? groupDefaults.array(forKey: "registered_system_voices") as? [String]
-            ?? []
+        if let groupDefaults = UserDefaults(suiteName: appGroup) {
+            var registered = groupDefaults.array(forKey: "voices") as? [String]
+                ?? groupDefaults.array(forKey: "registered_system_voices") as? [String]
+                ?? []
 
-        if !registered.contains(voice.id) {
-            registered.append(voice.id)
-            groupDefaults.set(registered, forKey: "voices")
-            groupDefaults.set(registered, forKey: "registered_system_voices")
+            if !registered.contains(voice.id) {
+                registered.append(voice.id)
+                groupDefaults.set(registered, forKey: "voices")
+                groupDefaults.set(registered, forKey: "registered_system_voices")
+            }
+        }
+
+        // Always write to shared fallback location /Users/Shared/VoiceGarden/registered_voices.plist
+        let sharedDir = "/Users/Shared/VoiceGarden"
+        let plistPath = "\(sharedDir)/registered_voices.plist"
+        let fm = FileManager.default
+        try? fm.createDirectory(atPath: sharedDir, withIntermediateDirectories: true)
+
+        var list = (NSArray(contentsOfFile: plistPath) as? [String]) ?? []
+        if !list.contains(voice.id) {
+            list.append(voice.id)
+            (list as NSArray).write(toFile: plistPath, atomically: true)
         }
 
         statusText = "Registering '\(voice.name)' with macOS System Speech Services..."

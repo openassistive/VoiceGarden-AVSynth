@@ -118,29 +118,51 @@ public class VoiceGardenAudioUnit: AVSpeechSynthesisProviderAudioUnit {
     }
 
     private let groupDefaults = UserDefaults(suiteName: "group.org.voicegarden.mac")
+    private var sharedVoicesPlistPath: String {
+        return "/Users/Shared/VoiceGarden/registered_voices.plist"
+    }
 
     /// List of user-registered VoiceGarden voices visible to macOS accessibility.
     public override var speechVoices: [AVSpeechSynthesisProviderVoice] {
         get {
-            let voices: [String] = (groupDefaults?.value(forKey: "voices") as? [String])
-                ?? (groupDefaults?.value(forKey: "registered_system_voices") as? [String])
-                ?? []
+            var rawVoices: [String] = []
 
-            if voices.isEmpty {
-                return [
-                    AVSpeechSynthesisProviderVoice(
-                        name: "VoiceGarden Default Voice",
-                        identifier: "org.voicegarden.mac.voice.default",
-                        primaryLanguages: ["en-US"],
-                        supportedLanguages: ["en-US"]
-                    )
-                ]
+            // 1. Read AppGroup Defaults
+            if let groupVoices = groupDefaults?.value(forKey: "voices") as? [String] {
+                rawVoices.append(contentsOf: groupVoices)
+            }
+            if let groupSysVoices = groupDefaults?.value(forKey: "registered_system_voices") as? [String] {
+                rawVoices.append(contentsOf: groupSysVoices)
             }
 
-            return voices.map { voiceName in
-                let cleanID = voiceName
-                    .replacingOccurrences(of: "org.voicegarden.mac.voice.", with: "")
-                    .replacingOccurrences(of: "org.voicegarden.voice.", with: "")
+            // 2. Read Shared Plist File (/Users/Shared/VoiceGarden/registered_voices.plist)
+            if let plistArray = NSArray(contentsOfFile: sharedVoicesPlistPath) as? [String] {
+                rawVoices.append(contentsOf: plistArray)
+            }
+
+            // 3. Scan models directory (/Users/Shared/VoiceGarden/models) for .onnx models
+            let fm = FileManager.default
+            if let files = try? fm.contentsOfDirectory(atPath: "/Users/Shared/VoiceGarden/models") {
+                for file in files where file.hasSuffix(".onnx") {
+                    let voiceName = (file as NSString).deletingPathExtension
+                    rawVoices.append(voiceName)
+                }
+            }
+
+            // Deduplicate voices
+            var uniqueIDs: [String] = []
+            for v in rawVoices {
+                let cleanID = v.replacingOccurrences(of: "org.voicegarden.mac.voice.", with: "").replacingOccurrences(of: "org.voicegarden.voice.", with: "")
+                if !uniqueIDs.contains(cleanID) && !cleanID.isEmpty {
+                    uniqueIDs.append(cleanID)
+                }
+            }
+
+            if uniqueIDs.isEmpty {
+                uniqueIDs.append("default")
+            }
+
+            return uniqueIDs.map { cleanID in
                 let displayName = cleanID.replacingOccurrences(of: "cloud-", with: "").capitalized
                 return AVSpeechSynthesisProviderVoice(
                     name: "VoiceGarden \(displayName)",
