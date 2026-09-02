@@ -35,8 +35,5 @@ struct ContentView: View {
                 .tag(2)
         }
         .frame(minWidth: 700, minHeight: 500)
-        .onAppear {
-            ExtensionManager.shared.ensureExtensionEnabled()
-        }
     }
 }

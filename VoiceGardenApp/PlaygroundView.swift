@@ -260,9 +260,9 @@ struct PlaygroundView: View {
         }
 
         statusText = "Registering '\(voice.name)' with macOS System Speech Services..."
-        ExtensionManager.shared.ensureExtensionEnabled { success, _ in
+        DispatchQueue.global(qos: .userInitiated).async {
+            AVSpeechSynthesisProviderVoice.updateSpeechVoices()
             DispatchQueue.main.async {
-                AVSpeechSynthesisProviderVoice.updateSpeechVoices()
                 self.statusText = "Registered '\(voice.name)' with macOS System Speech Services!"
             }
         }
@@ -270,25 +270,21 @@ struct PlaygroundView: View {
 
     private func checkSystemSpeechStatus() {
         statusText = "Querying macOS System Speech Voices..."
-        ExtensionManager.shared.ensureExtensionEnabled { success, output in
+        DispatchQueue.global(qos: .userInitiated).async {
+            let voices = AVSpeechSynthesisVoice.speechVoices()
+            let vgVoices = voices.filter {
+                $0.identifier.lowercased().contains("voicegarden") ||
+                $0.name.lowercased().contains("voicegarden")
+            }
+            
             DispatchQueue.main.async {
-                AVSpeechSynthesisProviderVoice.updateSpeechVoices()
-                
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                    let voices = AVSpeechSynthesisVoice.speechVoices()
-                    let vgVoices = voices.filter {
-                        $0.identifier.lowercased().contains("voicegarden") ||
-                        $0.name.lowercased().contains("voicegarden")
-                    }
-                    
-                    if vgVoices.isEmpty {
-                        self.statusText = "macOS reports \(voices.count) total system voices (0 VoiceGarden voices)."
-                        NSLog("[Diagnostic] Total system voices: %ld. None match VoiceGarden.", voices.count)
-                    } else {
-                        let names = vgVoices.map { "\($0.name) [\($0.language)]" }.joined(separator: ", ")
-                        self.statusText = "✅ macOS System Speech recognizes \(vgVoices.count) VoiceGarden voice(s): \(names)"
-                        NSLog("[Diagnostic] Found VoiceGarden voices: %@", names)
-                    }
+                if vgVoices.isEmpty {
+                    self.statusText = "macOS detects \(voices.count) total system voices (0 VoiceGarden voices)."
+                    NSLog("[Diagnostic] Total system voices: %ld. None match VoiceGarden.", voices.count)
+                } else {
+                    let names = vgVoices.map { "\($0.name) [\($0.language)]" }.joined(separator: ", ")
+                    self.statusText = "✅ macOS System Speech recognizes \(vgVoices.count) VoiceGarden voice(s): \(names)"
+                    NSLog("[Diagnostic] Found VoiceGarden voices: %@", names)
                 }
             }
         }
