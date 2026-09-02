@@ -329,6 +329,7 @@ struct VoiceCatalogView: View {
             }
 
             do {
+                try FileManager.default.createDirectory(at: sharedModelsDir, withIntermediateDirectories: true, attributes: nil)
                 try data.write(to: destinationModelURL, options: .atomic)
 
                 // Also copy to appGroupDir if container is accessible
