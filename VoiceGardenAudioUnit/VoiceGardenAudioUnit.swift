@@ -110,6 +110,11 @@ public class VoiceGardenAudioUnit: AVSpeechSynthesisProviderAudioUnit {
 
     /// Shared directory path for downloaded models and configuration.
     private var sharedModelsDirectory: URL {
+        let appSupportModels = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+            .appendingPathComponent("VoiceGarden/models")
+        if FileManager.default.fileExists(atPath: appSupportModels.path) {
+            return appSupportModels
+        }
         let sharedURL = URL(fileURLWithPath: "/Users/Shared/VoiceGarden/models")
         if FileManager.default.fileExists(atPath: sharedURL.path) {
             return sharedURL
@@ -117,13 +122,10 @@ public class VoiceGardenAudioUnit: AVSpeechSynthesisProviderAudioUnit {
         if let containerURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupIdentifier) {
             return containerURL.appendingPathComponent("models")
         }
-        return sharedURL
+        return appSupportModels
     }
 
     private let groupDefaults = UserDefaults(suiteName: "group.org.voicegarden.mac")
-    private var sharedVoicesPlistPath: String {
-        return "/Users/Shared/VoiceGarden/registered_voices.plist"
-    }
 
     /// List of user-registered VoiceGarden voices visible to macOS accessibility.
     public override var speechVoices: [AVSpeechSynthesisProviderVoice] {
@@ -138,17 +140,28 @@ public class VoiceGardenAudioUnit: AVSpeechSynthesisProviderAudioUnit {
                 rawVoices.append(contentsOf: groupSysVoices)
             }
 
-            // 2. Read Shared Plist File (/Users/Shared/VoiceGarden/registered_voices.plist)
-            if let plistArray = NSArray(contentsOfFile: sharedVoicesPlistPath) as? [String] {
+            // 2. Read Application Support Plist File
+            let appSupportPlist = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+                .appendingPathComponent("VoiceGarden/registered_voices.plist").path
+            if let plistArray = NSArray(contentsOfFile: appSupportPlist) as? [String] {
                 rawVoices.append(contentsOf: plistArray)
             }
 
-            // 3. Scan models directory (/Users/Shared/VoiceGarden/models) for .onnx models
+            // 3. Read Shared Plist File (/Users/Shared/VoiceGarden/registered_voices.plist)
+            if let plistArray = NSArray(contentsOfFile: "/Users/Shared/VoiceGarden/registered_voices.plist") as? [String] {
+                rawVoices.append(contentsOf: plistArray)
+            }
+
+            // 4. Scan models directory (Application Support & /Users/Shared/VoiceGarden/models) for .onnx models
             let fm = FileManager.default
-            if let files = try? fm.contentsOfDirectory(atPath: "/Users/Shared/VoiceGarden/models") {
-                for file in files where file.hasSuffix(".onnx") {
-                    let voiceName = (file as NSString).deletingPathExtension
-                    rawVoices.append(voiceName)
+            let appSupportModels = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+                .appendingPathComponent("VoiceGarden/models").path
+            for dir in [appSupportModels, "/Users/Shared/VoiceGarden/models"] {
+                if let files = try? fm.contentsOfDirectory(atPath: dir) {
+                    for file in files where file.hasSuffix(".onnx") {
+                        let voiceName = (file as NSString).deletingPathExtension
+                        rawVoices.append(voiceName)
+                    }
                 }
             }
 

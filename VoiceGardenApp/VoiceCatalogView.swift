@@ -162,15 +162,15 @@ struct VoiceCatalogView: View {
     }
 
     private func refreshInstalledStatus() {
+        let appSupportModelsDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+            .appendingPathComponent("VoiceGarden/models")
         let sharedModelsDir = URL(fileURLWithPath: "/Users/Shared/VoiceGarden/models")
-        let appGroupDir = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.org.voicegarden.mac")?.appendingPathComponent("models")
-            ?? sharedModelsDir
-
         let fm = FileManager.default
+
         for i in 0..<voicePacks.count {
+            let appSupportFile = appSupportModelsDir.appendingPathComponent("\(voicePacks[i].id).onnx")
             let sharedFile = sharedModelsDir.appendingPathComponent("\(voicePacks[i].id).onnx")
-            let groupFile = appGroupDir.appendingPathComponent("\(voicePacks[i].id).onnx")
-            voicePacks[i].isInstalled = fm.fileExists(atPath: sharedFile.path) || fm.fileExists(atPath: groupFile.path)
+            voicePacks[i].isInstalled = fm.fileExists(atPath: appSupportFile.path) || fm.fileExists(atPath: sharedFile.path)
         }
     }
 
@@ -291,7 +291,9 @@ struct VoiceCatalogView: View {
 
         let session = URLSession(configuration: config)
 
-        let sharedModelsDir = URL(fileURLWithPath: "/Users/Shared/VoiceGarden/models")
+        let appSupportDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+            .appendingPathComponent("VoiceGarden")
+        let sharedModelsDir = appSupportDir.appendingPathComponent("models")
         try? FileManager.default.createDirectory(at: sharedModelsDir, withIntermediateDirectories: true)
 
         let destinationModelURL = sharedModelsDir.appendingPathComponent("\(pack.id).onnx")
@@ -332,13 +334,6 @@ struct VoiceCatalogView: View {
                 try FileManager.default.createDirectory(at: sharedModelsDir, withIntermediateDirectories: true, attributes: nil)
                 try data.write(to: destinationModelURL, options: .atomic)
 
-                // Also copy to appGroupDir if container is accessible
-                if let appGroupDir = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.org.voicegarden.mac")?.appendingPathComponent("models") {
-                    try? FileManager.default.createDirectory(at: appGroupDir, withIntermediateDirectories: true)
-                    let appGroupModelURL = appGroupDir.appendingPathComponent("\(pack.id).onnx")
-                    try? data.write(to: appGroupModelURL, options: .atomic)
-                }
-
                 // Download matching .onnx.json config sidecar
                 if let jsonURL = pack.jsonURL {
                     let jsonTask = session.dataTask(with: jsonURL) { jsonData, _, _ in
@@ -350,8 +345,7 @@ struct VoiceCatalogView: View {
                 }
 
                 // Automatically register downloaded voice with system speech
-                let sharedDir = "/Users/Shared/VoiceGarden"
-                let plistPath = "\(sharedDir)/registered_voices.plist"
+                let plistPath = appSupportDir.appendingPathComponent("registered_voices.plist").path
                 var list = (NSArray(contentsOfFile: plistPath) as? [String]) ?? []
                 if !list.contains(pack.id) {
                     list.append(pack.id)
@@ -389,29 +383,33 @@ struct VoiceCatalogView: View {
     private func deleteAndUnregisterVoice(_ pack: VoiceModelPack) {
         let fm = FileManager.default
 
-        // 1. Remove from /Users/Shared/VoiceGarden/models
+        // 1. Remove from Application Support
+        let appSupportDir = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+            .appendingPathComponent("VoiceGarden")
+        let appSupportModelsDir = appSupportDir.appendingPathComponent("models")
+        try? fm.removeItem(at: appSupportModelsDir.appendingPathComponent("\(pack.id).onnx"))
+        try? fm.removeItem(at: appSupportModelsDir.appendingPathComponent("\(pack.id).onnx.json"))
+
+        // 2. Remove from /Users/Shared/VoiceGarden/models
         let sharedModelsDir = URL(fileURLWithPath: "/Users/Shared/VoiceGarden/models")
-        let sharedModelFile = sharedModelsDir.appendingPathComponent("\(pack.id).onnx")
-        let sharedJsonFile = sharedModelsDir.appendingPathComponent("\(pack.id).onnx.json")
-        try? fm.removeItem(at: sharedModelFile)
-        try? fm.removeItem(at: sharedJsonFile)
+        try? fm.removeItem(at: sharedModelsDir.appendingPathComponent("\(pack.id).onnx"))
+        try? fm.removeItem(at: sharedModelsDir.appendingPathComponent("\(pack.id).onnx.json"))
 
-        // 2. Remove from AppGroup models if accessible
+        // 3. Remove from AppGroup models if accessible
         if let appGroupDir = fm.containerURL(forSecurityApplicationGroupIdentifier: "group.org.voicegarden.mac")?.appendingPathComponent("models") {
-            let groupModelFile = appGroupDir.appendingPathComponent("\(pack.id).onnx")
-            let groupJsonFile = appGroupDir.appendingPathComponent("\(pack.id).onnx.json")
-            try? fm.removeItem(at: groupModelFile)
-            try? fm.removeItem(at: groupJsonFile)
+            try? fm.removeItem(at: appGroupDir.appendingPathComponent("\(pack.id).onnx"))
+            try? fm.removeItem(at: appGroupDir.appendingPathComponent("\(pack.id).onnx.json"))
         }
 
-        // 3. Remove from registered plist
-        let plistPath = "/Users/Shared/VoiceGarden/registered_voices.plist"
-        if var list = NSArray(contentsOfFile: plistPath) as? [String] {
-            list.removeAll { $0 == pack.id || $0.contains(pack.id) }
-            (list as NSArray).write(toFile: plistPath, atomically: true)
+        // 4. Remove from registered plists
+        for plistPath in [appSupportDir.appendingPathComponent("registered_voices.plist").path, "/Users/Shared/VoiceGarden/registered_voices.plist"] {
+            if var list = NSArray(contentsOfFile: plistPath) as? [String] {
+                list.removeAll { $0 == pack.id || $0.contains(pack.id) }
+                (list as NSArray).write(toFile: plistPath, atomically: true)
+            }
         }
 
-        // 4. Remove from groupDefaults
+        // 5. Remove from groupDefaults
         let appGroup = "group.org.voicegarden.mac"
         if let groupDefaults = UserDefaults(suiteName: appGroup) {
             var registered = groupDefaults.array(forKey: "voices") as? [String] ?? []
@@ -431,15 +429,20 @@ struct VoiceCatalogView: View {
     private func clearAllVoicesAndReset() {
         let fm = FileManager.default
 
-        // 1. Remove /Users/Shared/VoiceGarden
+        // 1. Remove Application Support VoiceGarden directory
+        let appSupportDir = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+            .appendingPathComponent("VoiceGarden")
+        try? fm.removeItem(at: appSupportDir)
+
+        // 2. Remove /Users/Shared/VoiceGarden
         try? fm.removeItem(atPath: "/Users/Shared/VoiceGarden")
 
-        // 2. Remove AppGroup models directory
+        // 3. Remove AppGroup models directory
         if let appGroupDir = fm.containerURL(forSecurityApplicationGroupIdentifier: "group.org.voicegarden.mac")?.appendingPathComponent("models") {
             try? fm.removeItem(at: appGroupDir)
         }
 
-        // 3. Reset groupDefaults
+        // 4. Reset groupDefaults
         let appGroup = "group.org.voicegarden.mac"
         if let groupDefaults = UserDefaults(suiteName: appGroup) {
             groupDefaults.removeObject(forKey: "voices")
