@@ -127,16 +127,51 @@ public class VoiceGardenAudioUnit: AVSpeechSynthesisProviderAudioUnit {
 
     private let groupDefaults = UserDefaults(suiteName: "group.org.voicegarden.mac")
 
-    /// Helper to extract BCP-47 language tag from voice ID (e.g. en_GB-aru-medium -> en-GB)
+    /// Reads BCP-47 language tag from model's .onnx.json sidecar file or falls back to BCP-47 alias resolution
     private func extractLanguageTag(from id: String) -> String {
-        let clean = id.replacingOccurrences(of: "org.voicegarden.mac.voice.", with: "")
-                      .replacingOccurrences(of: "org.voicegarden.voice.", with: "")
-                      .replacingOccurrences(of: "cloud-", with: "")
-        let components = clean.components(separatedBy: "-")
+        let cleanID = id.replacingOccurrences(of: "org.voicegarden.mac.voice.", with: "")
+                        .replacingOccurrences(of: "org.voicegarden.voice.", with: "")
+                        .replacingOccurrences(of: "cloud-", with: "")
+
+        let fm = FileManager.default
+        let appSupportModels = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+            .appendingPathComponent("VoiceGarden/models").path
+
+        for baseDir in ["/tmp/VoiceGarden/models", appSupportModels, "/Users/Shared/VoiceGarden/models"] {
+            let jsonPath = "\(baseDir)/\(cleanID).onnx.json"
+            if fm.fileExists(atPath: jsonPath),
+               let jsonData = try? Data(contentsOf: URL(fileURLWithPath: jsonPath)),
+               let jsonDict = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any] {
+                // 1. Read language.code from .onnx.json sidecar
+                if let langObj = jsonDict["language"] as? [String: Any],
+                   let code = langObj["code"] as? String, !code.isEmpty {
+                    let formatted = code.replacingOccurrences(of: "_", with: "-")
+                    let parts = formatted.components(separatedBy: "-")
+                    if parts.count >= 2 {
+                        return "\(parts[0].lowercased())-\(parts[1].uppercased())"
+                    }
+                    return formatted
+                }
+                // 2. Read espeak.voice from .onnx.json sidecar
+                if let espeakObj = jsonDict["espeak"] as? [String: Any],
+                   let voice = espeakObj["voice"] as? String, !voice.isEmpty {
+                    let formatted = voice.replacingOccurrences(of: "_", with: "-")
+                    let parts = formatted.components(separatedBy: "-")
+                    if parts.count >= 2 {
+                        return "\(parts[0].lowercased())-\(parts[1].uppercased())"
+                    }
+                    return formatted
+                }
+            }
+        }
+
+        // Fallback string parsing for cloud voices or missing sidecars
+        let components = cleanID.components(separatedBy: "-")
         if components.count >= 2 {
             let candidate = (components[0] + "-" + components[1]).replacingOccurrences(of: "_", with: "-")
-            if candidate.count >= 5 && candidate.contains("-") {
-                return candidate
+            let parts = candidate.components(separatedBy: "-")
+            if parts.count >= 2 && parts[0].count == 2 && parts[1].count == 2 {
+                return "\(parts[0].lowercased())-\(parts[1].uppercased())"
             }
         }
         if components.count >= 1 {
