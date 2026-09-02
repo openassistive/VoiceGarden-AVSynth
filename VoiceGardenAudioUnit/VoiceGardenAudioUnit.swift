@@ -110,11 +110,14 @@ public class VoiceGardenAudioUnit: AVSpeechSynthesisProviderAudioUnit {
 
     /// Shared directory path for downloaded models and configuration.
     private var sharedModelsDirectory: URL {
+        let sharedURL = URL(fileURLWithPath: "/Users/Shared/VoiceGarden/models")
+        if FileManager.default.fileExists(atPath: sharedURL.path) {
+            return sharedURL
+        }
         if let containerURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupIdentifier) {
             return containerURL.appendingPathComponent("models")
         }
-        // Fallback for local testing / non-entitled builds
-        return URL(fileURLWithPath: "/Users/Shared/VoiceGarden/models")
+        return sharedURL
     }
 
     private let groupDefaults = UserDefaults(suiteName: "group.org.voicegarden.mac")

@@ -146,13 +146,15 @@ struct VoiceCatalogView: View {
     }
 
     private func refreshInstalledStatus() {
+        let sharedModelsDir = URL(fileURLWithPath: "/Users/Shared/VoiceGarden/models")
         let appGroupDir = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.org.voicegarden.mac")?.appendingPathComponent("models")
-            ?? URL(fileURLWithPath: "/Users/Shared/VoiceGarden/models")
+            ?? sharedModelsDir
 
         let fm = FileManager.default
         for i in 0..<voicePacks.count {
-            let modelFile = appGroupDir.appendingPathComponent("\(voicePacks[i].id).onnx")
-            voicePacks[i].isInstalled = fm.fileExists(atPath: modelFile.path)
+            let sharedFile = sharedModelsDir.appendingPathComponent("\(voicePacks[i].id).onnx")
+            let groupFile = appGroupDir.appendingPathComponent("\(voicePacks[i].id).onnx")
+            voicePacks[i].isInstalled = fm.fileExists(atPath: sharedFile.path) || fm.fileExists(atPath: groupFile.path)
         }
     }
 
@@ -310,14 +312,25 @@ struct VoiceCatalogView: View {
                 return
             }
 
-            let destinationModelURL = appGroupDir.appendingPathComponent("\(pack.id).onnx")
-            let destinationJsonURL = appGroupDir.appendingPathComponent("\(pack.id).onnx.json")
+            let sharedModelsDir = URL(fileURLWithPath: "/Users/Shared/VoiceGarden/models")
+            try? FileManager.default.createDirectory(at: sharedModelsDir, withIntermediateDirectories: true)
+
+            let destinationModelURL = sharedModelsDir.appendingPathComponent("\(pack.id).onnx")
+            let destinationJsonURL = sharedModelsDir.appendingPathComponent("\(pack.id).onnx.json")
 
             do {
                 if FileManager.default.fileExists(atPath: destinationModelURL.path) {
                     try FileManager.default.removeItem(at: destinationModelURL)
                 }
                 try FileManager.default.moveItem(at: tempLocation, to: destinationModelURL)
+
+                // Also copy to appGroupDir if container is accessible
+                if let appGroupDir = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.org.voicegarden.mac")?.appendingPathComponent("models") {
+                    try? FileManager.default.createDirectory(at: appGroupDir, withIntermediateDirectories: true)
+                    let appGroupModelURL = appGroupDir.appendingPathComponent("\(pack.id).onnx")
+                    try? FileManager.default.removeItem(at: appGroupModelURL)
+                    try? FileManager.default.copyItem(at: destinationModelURL, to: appGroupModelURL)
+                }
 
                 // Download matching .onnx.json config sidecar
                 if let jsonURL = pack.jsonURL {
