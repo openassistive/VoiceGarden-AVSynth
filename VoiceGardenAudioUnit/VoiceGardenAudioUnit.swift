@@ -29,6 +29,7 @@ public class VoiceGardenAudioUnit: AVSpeechSynthesisProviderAudioUnit {
 
     private var outputBus: AUAudioUnitBus
     private var _outputBusses: AUAudioUnitBusArray!
+    private var _inputBusses: AUAudioUnitBusArray!
     private var format: AVAudioFormat
     private var currentPCMBuffer: AVAudioPCMBuffer?
     private var framePosition: AVAudioFramePosition = 0
@@ -57,10 +58,19 @@ public class VoiceGardenAudioUnit: AVSpeechSynthesisProviderAudioUnit {
             busType: AUAudioUnitBusType.output,
             busses: [self.outputBus]
         )
+        self._inputBusses = AUAudioUnitBusArray(
+            audioUnit: self,
+            busType: AUAudioUnitBusType.input,
+            busses: []
+        )
     }
 
     public override var outputBusses: AUAudioUnitBusArray {
         return _outputBusses
+    }
+
+    public override var inputBusses: AUAudioUnitBusArray {
+        return _inputBusses
     }
 
     public override func allocateRenderResources() throws {
