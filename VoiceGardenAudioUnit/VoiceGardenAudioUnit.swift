@@ -188,27 +188,33 @@ public class VoiceGardenAudioUnit: AVSpeechSynthesisProviderAudioUnit {
     }
 
     /// List of user-registered VoiceGarden voices visible to macOS accessibility.
-    /// Mirrors Apple's sample exactly: reads ONLY from groupDefaults["voices"].
-    /// The AudioUnit extension and the host app share this App Group, so
-    /// whatever the app writes is immediately visible here to speechsynthesisd.
+    /// MUST be pure synchronous in-memory — axassetsd calls this via XPC on a work queue.
+    /// Any file I/O or async operation here causes a CheckedContinuation crash in axassetsd.
     public override var speechVoices: [AVSpeechSynthesisProviderVoice] {
         get {
+            // Read voice IDs from App Group shared defaults — pure in-memory, zero I/O
             let voiceIDs = (groupDefaults?.array(forKey: "voices") as? [String]) ?? []
+            guard !voiceIDs.isEmpty else { return [] }
 
-            if voiceIDs.isEmpty {
-                NSLog("[VoiceGardenAudioUnit] speechVoices: no registered voices in groupDefaults['voices'].")
-                return []
-            }
+            // Lang tags are stored at registration time as "voiceID|langTag" or plain "voiceID"
+            // This avoids any file I/O inside this getter
+            return voiceIDs.compactMap { entry in
+                let parts = entry.split(separator: "|", maxSplits: 1)
+                let voiceID: String
+                let langTag: String
+                if parts.count == 2 {
+                    voiceID = String(parts[0])
+                    langTag = String(parts[1])
+                } else {
+                    voiceID = entry
+                    langTag = "en-US" // safe fallback
+                }
 
-            NSLog("[VoiceGardenAudioUnit] speechVoices: returning %ld voices: %@", voiceIDs.count, voiceIDs)
-
-            return voiceIDs.compactMap { voiceID in
                 let cleanID = voiceID
                     .replacingOccurrences(of: "org.voicegarden.mac.voice.", with: "")
                     .replacingOccurrences(of: "org.voicegarden.voice.", with: "")
                 guard !cleanID.isEmpty else { return nil }
-                let langTag = self.extractLanguageTag(from: cleanID)
-                
+
                 let nameParts = cleanID.components(separatedBy: "-")
                 let friendlyName: String
                 if nameParts.count >= 3 {

@@ -227,25 +227,68 @@ struct PlaygroundView: View {
     private func registerSelectedVoiceWithSystem() {
         guard let voice = availableVoices.first(where: { $0.id == selectedVoiceID }) else { return }
 
-        // Mirror Apple's sample exactly:
-        // 1. Write voice ID to groupDefaults["voices"] (shared with AudioUnit extension)
-        // 2. Call updateSpeechVoices() directly — no Process(), no background queues
         let appGroup = "group.org.voicegarden.mac"
         guard let groupDefaults = UserDefaults(suiteName: appGroup) else {
             statusText = "Error: App Group '\(appGroup)' not accessible."
             return
         }
 
-        var registered = (groupDefaults.array(forKey: "voices") as? [String]) ?? []
-        if !registered.contains(voice.id) {
-            registered.append(voice.id)
-            groupDefaults.set(registered, forKey: "voices")
-            groupDefaults.synchronize()
-        }
+        // Resolve the language tag NOW (safe: we're on main thread in the host app, not in the XPC extension)
+        // Store as "voiceID|langTag" so the AudioUnit's speechVoices getter can be zero-I/O
+        let langTag = resolveLanguageTag(for: voice.id)
+        let entry = "\(voice.id)|\(langTag)"
 
-        // Tell macOS the voice list has changed — exactly as Apple's sample does it
+        var registered = (groupDefaults.array(forKey: "voices") as? [String]) ?? []
+        // Remove any old plain entry for this voice before adding tagged entry
+        registered.removeAll { $0 == voice.id || $0.hasPrefix("\(voice.id)|") }
+        registered.append(entry)
+        groupDefaults.set(registered, forKey: "voices")
+        groupDefaults.synchronize()
+
+        // Tell macOS the voice list has changed
         AVSpeechSynthesisProviderVoice.updateSpeechVoices()
-        statusText = "Registered '\(voice.name)' with macOS System Speech Services!"
+        statusText = "Registered '\(voice.name)' [\(langTag)] with macOS System Speech!"
+    }
+
+    /// Resolves BCP-47 language tag from the .onnx.json sidecar. Safe to call on main thread.
+    private func resolveLanguageTag(for voiceID: String) -> String {
+        let cleanID = voiceID
+            .replacingOccurrences(of: "org.voicegarden.mac.voice.", with: "")
+            .replacingOccurrences(of: "org.voicegarden.voice.", with: "")
+
+        let fm = FileManager.default
+        let appSupportModels = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+            .appendingPathComponent("VoiceGarden/models").path
+
+        for baseDir in [appSupportModels, "/tmp/VoiceGarden/models"] {
+            let jsonPath = "\(baseDir)/\(cleanID).onnx.json"
+            if fm.fileExists(atPath: jsonPath),
+               let jsonData = try? Data(contentsOf: URL(fileURLWithPath: jsonPath)),
+               let jsonDict = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any] {
+                if let langObj = jsonDict["language"] as? [String: Any],
+                   let code = langObj["code"] as? String, !code.isEmpty {
+                    let parts = code.replacingOccurrences(of: "_", with: "-").components(separatedBy: "-")
+                    if parts.count >= 2 { return "\(parts[0].lowercased())-\(parts[1].uppercased())" }
+                    return code
+                }
+                if let espeakObj = jsonDict["espeak"] as? [String: Any],
+                   let v = espeakObj["voice"] as? String, !v.isEmpty {
+                    let parts = v.replacingOccurrences(of: "_", with: "-").components(separatedBy: "-")
+                    if parts.count >= 2 { return "\(parts[0].lowercased())-\(parts[1].uppercased())" }
+                    return v
+                }
+            }
+        }
+        // Fallback: parse from filename e.g. en_GB-aru-medium → en-GB
+        let components = cleanID.components(separatedBy: "-")
+        if components.count >= 2 {
+            let lang = components[0].replacingOccurrences(of: "_", with: "-")
+            let parts = lang.components(separatedBy: "-")
+            if parts.count >= 2 && parts[0].count == 2 && parts[1].count == 2 {
+                return "\(parts[0].lowercased())-\(parts[1].uppercased())"
+            }
+        }
+        return "en-US"
     }
 
     private func checkSystemSpeechStatus() {
