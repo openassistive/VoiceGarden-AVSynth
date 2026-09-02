@@ -286,20 +286,21 @@ struct VoiceCatalogView: View {
 
         let config = URLSessionConfiguration.default
         config.waitsForConnectivity = true
-        config.timeoutIntervalForRequest = 120.0
-        config.timeoutIntervalForResource = 300.0
+        config.timeoutIntervalForRequest = 180.0
+        config.timeoutIntervalForResource = 600.0
 
         let session = URLSession(configuration: config)
 
-        let appGroupDir = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.org.voicegarden.mac")?.appendingPathComponent("models")
-            ?? URL(fileURLWithPath: "/Users/Shared/VoiceGarden/models")
+        let sharedModelsDir = URL(fileURLWithPath: "/Users/Shared/VoiceGarden/models")
+        try? FileManager.default.createDirectory(at: sharedModelsDir, withIntermediateDirectories: true)
 
-        try? FileManager.default.createDirectory(at: appGroupDir, withIntermediateDirectories: true)
+        let destinationModelURL = sharedModelsDir.appendingPathComponent("\(pack.id).onnx")
+        let destinationJsonURL = sharedModelsDir.appendingPathComponent("\(pack.id).onnx.json")
 
         var modelRequest = URLRequest(url: modelURL)
         modelRequest.httpShouldHandleCookies = true
 
-        let task = session.downloadTask(with: modelRequest) { location, response, error in
+        let task = session.dataTask(with: modelRequest) { data, response, error in
             if let error = error {
                 DispatchQueue.main.async {
                     self.isDownloading[pack.id] = false
@@ -308,7 +309,7 @@ struct VoiceCatalogView: View {
                 return
             }
 
-            guard let tempLocation = location else {
+            guard let data = data else {
                 DispatchQueue.main.async {
                     self.isDownloading[pack.id] = false
                     self.statusMessage = "Invalid download response."
@@ -318,9 +319,8 @@ struct VoiceCatalogView: View {
 
             let httpResponse = response as? HTTPURLResponse
             let statusCode = httpResponse?.statusCode ?? 0
-            let fileSize = (try? FileManager.default.attributesOfItem(atPath: tempLocation.path)[.size] as? Int64) ?? 0
 
-            guard statusCode == 200, fileSize > 500_000 else {
+            guard statusCode == 200, data.count > 500_000 else {
                 DispatchQueue.main.async {
                     self.isDownloading[pack.id] = false
                     self.statusMessage = "Download failed: HTTP \(statusCode) (Invalid or missing model binary for \(pack.name))."
@@ -328,33 +328,21 @@ struct VoiceCatalogView: View {
                 return
             }
 
-            let sharedModelsDir = URL(fileURLWithPath: "/Users/Shared/VoiceGarden/models")
-            try? FileManager.default.createDirectory(at: sharedModelsDir, withIntermediateDirectories: true)
-
-            let destinationModelURL = sharedModelsDir.appendingPathComponent("\(pack.id).onnx")
-            let destinationJsonURL = sharedModelsDir.appendingPathComponent("\(pack.id).onnx.json")
             do {
-                if FileManager.default.fileExists(atPath: destinationModelURL.path) {
-                    try? FileManager.default.removeItem(at: destinationModelURL)
-                }
-                try FileManager.default.copyItem(at: tempLocation, to: destinationModelURL)
-                try? FileManager.default.removeItem(at: tempLocation)
+                try data.write(to: destinationModelURL, options: .atomic)
 
                 // Also copy to appGroupDir if container is accessible
                 if let appGroupDir = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.org.voicegarden.mac")?.appendingPathComponent("models") {
                     try? FileManager.default.createDirectory(at: appGroupDir, withIntermediateDirectories: true)
                     let appGroupModelURL = appGroupDir.appendingPathComponent("\(pack.id).onnx")
-                    try? FileManager.default.removeItem(at: appGroupModelURL)
-                    try? FileManager.default.copyItem(at: destinationModelURL, to: appGroupModelURL)
+                    try? data.write(to: appGroupModelURL, options: .atomic)
                 }
 
                 // Download matching .onnx.json config sidecar
                 if let jsonURL = pack.jsonURL {
-                    let jsonTask = session.downloadTask(with: jsonURL) { jsonLoc, _, _ in
-                        if let jsonLoc = jsonLoc {
-                            try? FileManager.default.removeItem(at: destinationJsonURL)
-                            try? FileManager.default.copyItem(at: jsonLoc, to: destinationJsonURL)
-                            try? FileManager.default.removeItem(at: jsonLoc)
+                    let jsonTask = session.dataTask(with: jsonURL) { jsonData, _, _ in
+                        if let jsonData = jsonData {
+                            try? jsonData.write(to: destinationJsonURL, options: .atomic)
                         }
                     }
                     jsonTask.resume()
