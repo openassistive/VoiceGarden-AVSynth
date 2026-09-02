@@ -236,16 +236,28 @@ public class VoiceGardenAudioUnit: AVSpeechSynthesisProviderAudioUnit {
             }
 
             if uniqueIDs.isEmpty {
-                uniqueIDs.append("en-US-AIGenerate1Neural")
+                NSLog("[VoiceGardenAudioUnit] speechVoices called: No registered voices found. Returning empty array.")
+                return []
             }
 
             NSLog("[VoiceGardenAudioUnit] speechVoices called by system speech daemon. Returning %ld voices: %@", uniqueIDs.count, uniqueIDs)
 
-            return uniqueIDs.map { cleanID in
-                let displayName = cleanID.replacingOccurrences(of: "cloud-", with: "").capitalized
-                let langTag = extractLanguageTag(from: cleanID)
+            return uniqueIDs.compactMap { cleanID in
+                guard !cleanID.isEmpty else { return nil }
+                let langTag = self.extractLanguageTag(from: cleanID)
+                
+                let nameParts = cleanID.components(separatedBy: "-")
+                let friendlyName: String
+                if nameParts.count >= 3 {
+                    friendlyName = "\(nameParts[1].capitalized) (\(nameParts[2]))"
+                } else if nameParts.count >= 2 {
+                    friendlyName = nameParts[1].capitalized
+                } else {
+                    friendlyName = cleanID.capitalized
+                }
+
                 return AVSpeechSynthesisProviderVoice(
-                    name: "VoiceGarden \(displayName)",
+                    name: "VoiceGarden \(friendlyName)",
                     identifier: "org.voicegarden.mac.voice.\(cleanID)",
                     primaryLanguages: [langTag],
                     supportedLanguages: [langTag]
