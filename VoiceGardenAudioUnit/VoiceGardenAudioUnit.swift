@@ -70,6 +70,10 @@ public class VoiceGardenAudioUnit: AVSpeechSynthesisProviderAudioUnit {
                         primaryLanguages: ["en-US"],
                         supportedLanguages: ["en-US"]
                     )
+                    voice.version = "1.0.0"
+                    voice.gender = .unspecified
+                    voice.age = 30
+                    voice.voiceSize = 50_000_000
                     systemVoices.append(voice)
                 }
             }
@@ -86,6 +90,10 @@ public class VoiceGardenAudioUnit: AVSpeechSynthesisProviderAudioUnit {
                         primaryLanguages: ["en-US"],
                         supportedLanguages: ["en-US"]
                     )
+                    voice.version = "1.0.0"
+                    voice.gender = .unspecified
+                    voice.age = 30
+                    voice.voiceSize = 50_000_000
                     systemVoices.append(voice)
                 }
             }
@@ -97,6 +105,10 @@ public class VoiceGardenAudioUnit: AVSpeechSynthesisProviderAudioUnit {
                     primaryLanguages: ["en-US"],
                     supportedLanguages: ["en-US"]
                 )
+                defaultVoice.version = "1.0.0"
+                defaultVoice.gender = .unspecified
+                defaultVoice.age = 30
+                defaultVoice.voiceSize = 50_000_000
                 systemVoices.append(defaultVoice)
             }
 

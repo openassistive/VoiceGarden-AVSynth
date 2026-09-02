@@ -43,6 +43,10 @@
 					<string>VoiceGardenAudioUnitFactory</string>
 					<key>sandboxSafe</key>
 					<true/>
+					<key>tags</key>
+					<array>
+						<string>Speech Synthesizer</string>
+					</array>
 				</dict>
 			</array>
 		</dict>
