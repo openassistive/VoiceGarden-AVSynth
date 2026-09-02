@@ -65,6 +65,10 @@ public class VoiceGardenAudioUnit: AVSpeechSynthesisProviderAudioUnit {
         )
     }
 
+    public override var channelCapabilities: [NSNumber]? {
+        return [NSNumber(value: 0), NSNumber(value: 1)]
+    }
+
     public override var outputBusses: AUAudioUnitBusArray {
         return _outputBusses
     }
