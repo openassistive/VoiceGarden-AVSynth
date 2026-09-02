@@ -1,0 +1,350 @@
+import SwiftUI
+import AVFoundation
+
+struct VoiceModelPack: Identifiable, Hashable {
+    let id: String
+    let name: String
+    let language: String
+    let quality: String
+    let sizeMB: Double
+    let downloadURL: URL?
+    let jsonURL: URL?
+    var isInstalled: Bool
+}
+
+struct VoiceCatalogView: View {
+    @State private var voicePacks: [VoiceModelPack] = []
+    @State private var searchText: String = ""
+    @State private var selectedLanguageFilter: String = "All"
+    @State private var isLoadingCatalog: Bool = false
+    @State private var isDownloading: [String: Bool] = [:]
+    @State private var downloadProgress: [String: Double] = [:]
+    @State private var statusMessage: String = "Loading catalog..."
+
+    var filteredPacks: [VoiceModelPack] {
+        voicePacks.filter { pack in
+            let matchesSearch = searchText.isEmpty ||
+                pack.name.localizedCaseInsensitiveContains(searchText) ||
+                pack.language.localizedCaseInsensitiveContains(searchText) ||
+                pack.id.localizedCaseInsensitiveContains(searchText)
+
+            let matchesLang = selectedLanguageFilter == "All" || pack.language == selectedLanguageFilter
+            return matchesSearch && matchesLang
+        }
+    }
+
+    var availableLanguages: [String] {
+        let langs = Set(voicePacks.map { $0.language })
+        return ["All"] + langs.sorted()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                VStack(alignment: .leading) {
+                    Text("VoiceGarden Neural Catalog")
+                        .font(.title)
+                        .bold()
+                    Text("Browse and download offline neural voices for macOS accessibility")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                }
+                Spacer()
+                Button(action: fetchOnlineCatalog) {
+                    if isLoadingCatalog {
+                        ProgressView()
+                            .scaleEffect(0.8)
+                    } else {
+                        Label("Refresh Catalog", systemImage: "arrow.clockwise")
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+            }
+
+            // Search Bar & Language Filter
+            HStack(spacing: 12) {
+                HStack {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundColor(.secondary)
+                    TextField("Search voices by name, language, or ID...", text: $searchText)
+                        .textFieldStyle(.plain)
+                }
+                .padding(8)
+                .background(Color(NSColor.controlBackgroundColor))
+                .cornerRadius(8)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke(Color.gray.opacity(0.3), lineWidth: 1)
+                )
+
+                Picker("Language:", selection: $selectedLanguageFilter) {
+                    ForEach(availableLanguages, id: \.self) { lang in
+                        Text(lang).tag(lang)
+                    }
+                }
+                .pickerStyle(.menu)
+                .frame(maxWidth: 220)
+            }
+
+            List(filteredPacks) { pack in
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 8) {
+                            Text(pack.name)
+                                .font(.headline)
+                            Text(pack.quality)
+                                .font(.caption2)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.accentColor.opacity(0.15))
+                                .cornerRadius(4)
+                        }
+                        Text("\(pack.language) • \(String(format: "%.1f MB", pack.sizeMB)) • ID: \(pack.id)")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+
+                    Spacer()
+
+                    if pack.isInstalled {
+                        Label("Installed", systemImage: "checkmark.circle.fill")
+                            .foregroundColor(.green)
+                            .bold()
+                    } else if isDownloading[pack.id] == true {
+                        VStack(alignment: .trailing) {
+                            ProgressView(value: downloadProgress[pack.id] ?? 0.1)
+                                .progressViewStyle(.linear)
+                                .frame(width: 100)
+                            Text("Downloading...")
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+                        }
+                    } else {
+                        Button("Download Voice") {
+                            downloadVoicePack(pack)
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+
+            HStack {
+                Text(statusMessage)
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+                Spacer()
+                Text("\(filteredPacks.count) voices available")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+            }
+        }
+        .padding()
+        .onAppear {
+            fetchOnlineCatalog()
+        }
+    }
+
+    private func refreshInstalledStatus() {
+        let appGroupDir = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.org.voicegarden.mac")?.appendingPathComponent("models")
+            ?? URL(fileURLWithPath: "/Users/Shared/VoiceGarden/models")
+
+        let fm = FileManager.default
+        for i in 0..<voicePacks.count {
+            let modelFile = appGroupDir.appendingPathComponent("\(voicePacks[i].id).onnx")
+            voicePacks[i].isInstalled = fm.fileExists(atPath: modelFile.path)
+        }
+    }
+
+    private func fetchOnlineCatalog() {
+        isLoadingCatalog = true
+        statusMessage = "Fetching Piper/VoiceGarden voices catalog from HuggingFace..."
+
+        let catalogURL = URL(string: "https://huggingface.co/rhasspy/piper-voices/raw/main/voices.json")!
+        let config = URLSessionConfiguration.default
+        config.requestCachePolicy = .reloadRevalidatingCacheData
+        config.timeoutIntervalForRequest = 15.0
+
+        let session = URLSession(configuration: config)
+        session.dataTask(with: catalogURL) { data, response, error in
+            DispatchQueue.main.async {
+                self.isLoadingCatalog = false
+            }
+
+            guard let data = data,
+                  let rootDict = try? JSONSerialization.jsonObject(with: data) as? [String: [String: Any]] else {
+                DispatchQueue.main.async {
+                    self.loadFallbackCatalog()
+                    self.statusMessage = "Using cached catalog (network unavailable)."
+                }
+                return
+            }
+
+            var packs: [VoiceModelPack] = []
+            let baseURL = "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/"
+
+            for (key, dict) in rootDict {
+                let name = (dict["name"] as? String)?.capitalized ?? key
+                let quality = (dict["quality"] as? String)?.capitalized ?? "Medium"
+
+                let langObj = dict["language"] as? [String: Any]
+                let lang = (langObj?["name_english"] as? String) ?? (langObj?["code"] as? String) ?? "English"
+
+                let files = dict["files"] as? [String: [String: Any]] ?? [:]
+
+                // Find relative path for .onnx file
+                if let onnxRelPath = files.keys.first(where: { $0.hasSuffix(".onnx") && !$0.hasSuffix(".onnx.json") }) {
+                    let sizeBytes = (files[onnxRelPath]?["size_bytes"] as? Double) ?? 60_000_000.0
+                    let sizeMB = sizeBytes / (1024.0 * 1024.0)
+
+                    let downloadURL = URL(string: baseURL + onnxRelPath)
+                    let jsonURL = URL(string: baseURL + onnxRelPath + ".json")
+
+                    packs.append(VoiceModelPack(
+                        id: key,
+                        name: "\(name) (\(quality))",
+                        language: lang,
+                        quality: quality,
+                        sizeMB: sizeMB,
+                        downloadURL: downloadURL,
+                        jsonURL: jsonURL,
+                        isInstalled: false
+                    ))
+                }
+            }
+
+            let sortedPacks = packs.sorted(by: { $0.language < $1.language })
+
+            DispatchQueue.main.async {
+                self.voicePacks = sortedPacks
+                self.refreshInstalledStatus()
+                self.statusMessage = "Catalog loaded successfully (\(sortedPacks.count) voices)."
+            }
+        }.resume()
+    }
+
+    private func loadFallbackCatalog() {
+        self.voicePacks = [
+            VoiceModelPack(
+                id: "en_US-lessac-medium",
+                name: "Lessac (Medium)",
+                language: "English (United States)",
+                quality: "Medium",
+                sizeMB: 65.4,
+                downloadURL: URL(string: "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_US/lessac/medium/en_US-lessac-medium.onnx"),
+                jsonURL: URL(string: "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_US/lessac/medium/en_US-lessac-medium.onnx.json"),
+                isInstalled: false
+            ),
+            VoiceModelPack(
+                id: "en_US-amy-medium",
+                name: "Amy (Medium)",
+                language: "English (United States)",
+                quality: "Medium",
+                sizeMB: 62.1,
+                downloadURL: URL(string: "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_US/amy/medium/en_US-amy-medium.onnx"),
+                jsonURL: URL(string: "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_US/amy/medium/en_US-amy-medium.onnx.json"),
+                isInstalled: false
+            ),
+            VoiceModelPack(
+                id: "de_DE-thorsten-medium",
+                name: "Thorsten (Medium)",
+                language: "German (Germany)",
+                quality: "Medium",
+                sizeMB: 71.8,
+                downloadURL: URL(string: "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/de/de_DE/thorsten/medium/de_DE-thorsten-medium.onnx"),
+                jsonURL: URL(string: "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/de/de_DE/thorsten/medium/de_DE-thorsten-medium.onnx.json"),
+                isInstalled: false
+            )
+        ]
+        refreshInstalledStatus()
+    }
+
+    private func downloadVoicePack(_ pack: VoiceModelPack) {
+        guard let modelURL = pack.downloadURL else { return }
+
+        isDownloading[pack.id] = true
+        downloadProgress[pack.id] = 0.1
+        statusMessage = "Downloading \(pack.name)..."
+
+        let config = URLSessionConfiguration.default
+        config.waitsForConnectivity = true
+        config.timeoutIntervalForRequest = 120.0
+        config.timeoutIntervalForResource = 300.0
+
+        let session = URLSession(configuration: config)
+
+        let appGroupDir = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.org.voicegarden.mac")?.appendingPathComponent("models")
+            ?? URL(fileURLWithPath: "/Users/Shared/VoiceGarden/models")
+
+        try? FileManager.default.createDirectory(at: appGroupDir, withIntermediateDirectories: true)
+
+        var modelRequest = URLRequest(url: modelURL)
+        modelRequest.httpShouldHandleCookies = true
+
+        let task = session.downloadTask(with: modelRequest) { location, response, error in
+            if let error = error {
+                DispatchQueue.main.async {
+                    self.isDownloading[pack.id] = false
+                    self.statusMessage = "Download error: \(error.localizedDescription)"
+                }
+                return
+            }
+
+            guard let tempLocation = location else {
+                DispatchQueue.main.async {
+                    self.isDownloading[pack.id] = false
+                    self.statusMessage = "Invalid download response."
+                }
+                return
+            }
+
+            let httpResponse = response as? HTTPURLResponse
+            let statusCode = httpResponse?.statusCode ?? 0
+            let fileSize = (try? FileManager.default.attributesOfItem(atPath: tempLocation.path)[.size] as? Int64) ?? 0
+
+            guard statusCode == 200, fileSize > 500_000 else {
+                DispatchQueue.main.async {
+                    self.isDownloading[pack.id] = false
+                    self.statusMessage = "Download failed: HTTP \(statusCode) (Invalid or missing model binary for \(pack.name))."
+                }
+                return
+            }
+
+            let destinationModelURL = appGroupDir.appendingPathComponent("\(pack.id).onnx")
+            let destinationJsonURL = appGroupDir.appendingPathComponent("\(pack.id).onnx.json")
+
+            do {
+                if FileManager.default.fileExists(atPath: destinationModelURL.path) {
+                    try FileManager.default.removeItem(at: destinationModelURL)
+                }
+                try FileManager.default.moveItem(at: tempLocation, to: destinationModelURL)
+
+                // Download matching .onnx.json config sidecar
+                if let jsonURL = pack.jsonURL {
+                    let jsonTask = session.downloadTask(with: jsonURL) { jsonLoc, _, _ in
+                        if let jsonLoc = jsonLoc {
+                            try? FileManager.default.removeItem(at: destinationJsonURL)
+                            try? FileManager.default.moveItem(at: jsonLoc, to: destinationJsonURL)
+                        }
+                    }
+                    jsonTask.resume()
+                }
+
+                DispatchQueue.main.async {
+                    self.isDownloading[pack.id] = false
+                    self.refreshInstalledStatus()
+                    self.statusMessage = "\(pack.name) installed successfully!"
+                    AVSpeechSynthesisProviderVoice.updateSpeechVoices()
+                    NotificationCenter.default.post(name: UserDefaults.didChangeNotification, object: nil)
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.isDownloading[pack.id] = false
+                    self.statusMessage = "File error: \(error.localizedDescription)"
+                }
+            }
+        }
+
+        task.resume()
+    }
+}

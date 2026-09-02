@@ -1,0 +1,68 @@
+name: VoiceGarden
+options:
+  bundleIdPrefix: org.voicegarden.mac
+  deploymentTarget:
+    macOS: "14.0"
+  xcodeVersion: "15.0"
+  developmentTeam: TRKU383G7Z
+
+packages:
+  VoiceGardenBridge:
+    path: VoiceGardenBridge
+
+schemes:
+  VoiceGarden:
+    build:
+      targets:
+        VoiceGarden: all
+        VoiceGardenAudioUnit: all
+    run:
+      config: Debug
+
+targets:
+  VoiceGardenAudioUnit:
+    type: app-extension
+    platform: macOS
+    sources:
+      - path: VoiceGardenAudioUnit
+    dependencies:
+      - package: VoiceGardenBridge
+        product: VoiceGardenBridge
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: org.voicegarden.mac.AudioUnit
+      INFOPLIST_FILE: VoiceGardenAudioUnit/Info.plist
+      CODE_SIGN_ENTITLEMENTS: VoiceGardenAudioUnit/VoiceGardenAudioUnit.entitlements
+      CODE_SIGN_STYLE: Automatic
+      CODE_SIGN_IDENTITY: "Apple Development"
+      DEVELOPMENT_TEAM: TRKU383G7Z
+      OTHER_LDFLAGS:
+        - "$(SRCROOT)/../floravox/target/release/libfloravox_capi.a"
+        - "-lc++"
+        - "-framework"
+        - "CoreFoundation"
+        - "-framework"
+        - "Security"
+
+  VoiceGarden:
+    type: application
+    platform: macOS
+    sources:
+      - path: VoiceGardenApp
+    dependencies:
+      - target: VoiceGardenAudioUnit
+      - package: VoiceGardenBridge
+        product: VoiceGardenBridge
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: org.voicegarden.mac
+      INFOPLIST_FILE: VoiceGardenApp/Info.plist
+      CODE_SIGN_ENTITLEMENTS: VoiceGardenApp/VoiceGardenApp.entitlements
+      CODE_SIGN_STYLE: Automatic
+      CODE_SIGN_IDENTITY: "Apple Development"
+      DEVELOPMENT_TEAM: TRKU383G7Z
+      OTHER_LDFLAGS:
+        - "$(SRCROOT)/../floravox/target/release/libfloravox_capi.a"
+        - "-lc++"
+        - "-framework"
+        - "CoreFoundation"
+        - "-framework"
+        - "Security"

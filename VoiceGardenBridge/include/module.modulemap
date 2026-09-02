@@ -1,0 +1,4 @@
+module VoiceGardenBridgeC {
+    header "voicegarden_tts.h"
+    export *
+}

@@ -1,0 +1,22 @@
+# macOS
+.DS_Store
+
+# Xcode
+build/
+DerivedData/
+*.xcodeproj/
+!*.xcodeproj/project.pbxproj
+*.xcworkspace/
+!*.xcworkspace/contents.xcworktypedata
+xcuserdata/
+*.mrg
+*.app
+*.appex
+
+# Swift PM
+.build/
+.swiftpm/
+
+# Local model test files
+*.onnx
+*.onnx.json

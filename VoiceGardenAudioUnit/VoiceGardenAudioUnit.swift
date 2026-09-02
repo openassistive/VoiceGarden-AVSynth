@@ -1,0 +1,157 @@
+import AVFoundation
+import VoiceGardenBridge
+import VoiceGardenBridgeC
+
+@objc(VoiceGardenAudioUnitFactory)
+public class VoiceGardenAudioUnitFactory: NSObject, AUAudioUnitFactory {
+    public override init() {
+        super.init()
+    }
+
+    public func beginRequest(with context: NSExtensionContext) {
+    }
+
+    public func createAudioUnit(with componentDescription: AudioComponentDescription) throws -> AUAudioUnit {
+        return try VoiceGardenAudioUnit(componentDescription: componentDescription, options: [])
+    }
+}
+
+@_cdecl("VoiceGardenAudioUnitFactory")
+public func VoiceGardenAudioUnitFactoryC(_ componentDescription: UnsafePointer<AudioComponentDescription>) -> UnsafeMutableRawPointer? {
+    let factory = VoiceGardenAudioUnitFactory()
+    do {
+        let au = try factory.createAudioUnit(with: componentDescription.pointee)
+        return Unmanaged.passRetained(au).toOpaque()
+    } catch {
+        return nil
+    }
+}
+
+/// System-wide AVSpeechSynthesisProviderAudioUnit implementation for VoiceGarden-AVSynth.
+public class VoiceGardenAudioUnit: AVSpeechSynthesisProviderAudioUnit {
+
+    private var currentEngine: VoiceGardenEngine?
+    private var isCancelled: Bool = false
+    private let appGroupIdentifier = "group.org.voicegarden.mac"
+
+    public override init(componentDescription: AudioComponentDescription, options: AudioComponentInstantiationOptions = []) throws {
+        try super.init(componentDescription: componentDescription, options: options)
+    }
+
+    /// Shared directory path for downloaded models and configuration.
+    private var sharedModelsDirectory: URL {
+        if let containerURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupIdentifier) {
+            return containerURL.appendingPathComponent("models")
+        }
+        // Fallback for local testing / non-entitled builds
+        return URL(fileURLWithPath: "/Users/Shared/VoiceGarden/models")
+    }
+
+    /// List of user-registered VoiceGarden voices visible to macOS accessibility.
+    public override var speechVoices: [AVSpeechSynthesisProviderVoice] {
+        get {
+            var systemVoices: [AVSpeechSynthesisProviderVoice] = []
+            let groupDefaults = UserDefaults(suiteName: appGroupIdentifier) ?? .standard
+            let registeredIDs = (groupDefaults.array(forKey: "registered_system_voices") as? [String])
+                ?? (UserDefaults.standard.array(forKey: "registered_system_voices") as? [String])
+                ?? []
+
+            let fm = FileManager.default
+            let modelsDir = sharedModelsDirectory
+
+            // 1. Installed Local ONNX Models
+            if let files = try? fm.contentsOfDirectory(at: modelsDir, includingPropertiesForKeys: nil) {
+                for file in files where file.pathExtension == "onnx" {
+                    let voiceName = file.deletingPathExtension().lastPathComponent
+                    let voiceID = "org.voicegarden.mac.voice.\(voiceName)"
+                    let voice = AVSpeechSynthesisProviderVoice(
+                        name: "VoiceGarden \(voiceName.capitalized)",
+                        identifier: voiceID,
+                        primaryLanguages: ["en-US"],
+                        supportedLanguages: ["en-US"]
+                    )
+                    systemVoices.append(voice)
+                }
+            }
+
+            // 2. User-registered voices from App
+            for voiceID in registeredIDs {
+                let cleanID = voiceID.replacingOccurrences(of: "org.voicegarden.mac.voice.", with: "").replacingOccurrences(of: "org.voicegarden.voice.", with: "")
+                let sysID = "org.voicegarden.mac.voice.\(cleanID)"
+                if !systemVoices.contains(where: { $0.identifier == sysID }) {
+                    let displayName = cleanID.replacingOccurrences(of: "cloud-", with: "").capitalized
+                    let voice = AVSpeechSynthesisProviderVoice(
+                        name: "VoiceGarden \(displayName)",
+                        identifier: sysID,
+                        primaryLanguages: ["en-US"],
+                        supportedLanguages: ["en-US"]
+                    )
+                    systemVoices.append(voice)
+                }
+            }
+
+            if systemVoices.isEmpty {
+                let defaultVoice = AVSpeechSynthesisProviderVoice(
+                    name: "VoiceGarden Default Voice",
+                    identifier: "org.voicegarden.mac.voice.default",
+                    primaryLanguages: ["en-US"],
+                    supportedLanguages: ["en-US"]
+                )
+                systemVoices.append(defaultVoice)
+            }
+
+            return systemVoices
+        }
+        set {
+            super.speechVoices = newValue
+        }
+    }
+
+    /// Handle a synthesis request from AVSpeechSynthesizer / VoiceOver / macOS.
+    public override func synthesizeSpeechRequest(_ request: AVSpeechSynthesisProviderRequest) {
+        self.isCancelled = false
+
+        let voiceID = request.voice.identifier
+        let text = request.ssmlRepresentation
+        let isSSML = true
+
+        // Resolve ONNX model path
+        let modelFileName = voiceID.replacingOccurrences(of: "org.voicegarden.mac.voice.", with: "").replacingOccurrences(of: "org.voicegarden.voice.", with: "")
+        let modelPath = sharedModelsDirectory.appendingPathComponent("\(modelFileName).onnx").path
+
+        guard let engine = VoiceGardenEngine(modelPath: modelPath) else {
+            return
+        }
+        self.currentEngine = engine
+
+        var sampleOffset: Int = 0
+
+        _ = engine.synthesize(
+            input: text,
+            isSSML: isSSML,
+            options: VoiceGardenSynthesisOptions(rate: 1.0, pitch: 1.0, volume: 1.0),
+            audioHandler: { [weak self] pcmBuffer in
+                guard let self = self, !self.isCancelled else { return }
+                sampleOffset += pcmBuffer.count
+            },
+            markerHandler: { [weak self] marker in
+                guard let self = self, !self.isCancelled else { return }
+
+                let range = NSRange(location: Int(marker.char_offset), length: Int(marker.char_length))
+                let sysMarker = AVSpeechSynthesisMarker(
+                    markerType: .word,
+                    forTextRange: range,
+                    atByteSampleOffset: sampleOffset
+                )
+
+                self.speechSynthesisOutputMetadataBlock?([sysMarker], request)
+            }
+        )
+    }
+
+    /// Cancel active speech synthesis request immediately.
+    public override func cancelSpeechRequest() {
+        self.isCancelled = true
+        self.currentEngine = nil
+    }
+}
