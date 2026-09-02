@@ -50,6 +50,12 @@ struct VoiceCatalogView: View {
                         .foregroundColor(.secondary)
                 }
                 Spacer()
+                Button(action: clearAllVoicesAndReset) {
+                    Label("Reset All Voices", systemImage: "trash")
+                }
+                .buttonStyle(.bordered)
+                .foregroundColor(.red)
+
                 Button(action: fetchOnlineCatalog) {
                     if isLoadingCatalog {
                         ProgressView()
@@ -107,9 +113,19 @@ struct VoiceCatalogView: View {
                     Spacer()
 
                     if pack.isInstalled {
-                        Label("Installed", systemImage: "checkmark.circle.fill")
-                            .foregroundColor(.green)
-                            .bold()
+                        HStack(spacing: 12) {
+                            Label("Installed", systemImage: "checkmark.circle.fill")
+                                .foregroundColor(.green)
+                                .bold()
+
+                            Button(role: .destructive) {
+                                deleteAndUnregisterVoice(pack)
+                            } label: {
+                                Image(systemName: "trash")
+                            }
+                            .buttonStyle(.bordered)
+                            .help("Unregister and delete model")
+                        }
                     } else if isDownloading[pack.id] == true {
                         VStack(alignment: .trailing) {
                             ProgressView(value: downloadProgress[pack.id] ?? 0.1)
@@ -317,12 +333,12 @@ struct VoiceCatalogView: View {
 
             let destinationModelURL = sharedModelsDir.appendingPathComponent("\(pack.id).onnx")
             let destinationJsonURL = sharedModelsDir.appendingPathComponent("\(pack.id).onnx.json")
-
             do {
                 if FileManager.default.fileExists(atPath: destinationModelURL.path) {
-                    try FileManager.default.removeItem(at: destinationModelURL)
+                    try? FileManager.default.removeItem(at: destinationModelURL)
                 }
-                try FileManager.default.moveItem(at: tempLocation, to: destinationModelURL)
+                try FileManager.default.copyItem(at: tempLocation, to: destinationModelURL)
+                try? FileManager.default.removeItem(at: tempLocation)
 
                 // Also copy to appGroupDir if container is accessible
                 if let appGroupDir = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.org.voicegarden.mac")?.appendingPathComponent("models") {
@@ -337,7 +353,8 @@ struct VoiceCatalogView: View {
                     let jsonTask = session.downloadTask(with: jsonURL) { jsonLoc, _, _ in
                         if let jsonLoc = jsonLoc {
                             try? FileManager.default.removeItem(at: destinationJsonURL)
-                            try? FileManager.default.moveItem(at: jsonLoc, to: destinationJsonURL)
+                            try? FileManager.default.copyItem(at: jsonLoc, to: destinationJsonURL)
+                            try? FileManager.default.removeItem(at: jsonLoc)
                         }
                     }
                     jsonTask.resume()
@@ -347,17 +364,86 @@ struct VoiceCatalogView: View {
                     self.isDownloading[pack.id] = false
                     self.refreshInstalledStatus()
                     self.statusMessage = "\(pack.name) installed successfully!"
-                    AVSpeechSynthesisProviderVoice.updateSpeechVoices()
-                    NotificationCenter.default.post(name: UserDefaults.didChangeNotification, object: nil)
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        AVSpeechSynthesisProviderVoice.updateSpeechVoices()
+                    }
                 }
             } catch {
                 DispatchQueue.main.async {
                     self.isDownloading[pack.id] = false
-                    self.statusMessage = "File error: \(error.localizedDescription)"
+                    self.statusMessage = "Save error: \(error.localizedDescription)"
                 }
             }
         }
 
         task.resume()
+    }
+
+    private func deleteAndUnregisterVoice(_ pack: VoiceModelPack) {
+        let fm = FileManager.default
+
+        // 1. Remove from /Users/Shared/VoiceGarden/models
+        let sharedModelsDir = URL(fileURLWithPath: "/Users/Shared/VoiceGarden/models")
+        let sharedModelFile = sharedModelsDir.appendingPathComponent("\(pack.id).onnx")
+        let sharedJsonFile = sharedModelsDir.appendingPathComponent("\(pack.id).onnx.json")
+        try? fm.removeItem(at: sharedModelFile)
+        try? fm.removeItem(at: sharedJsonFile)
+
+        // 2. Remove from AppGroup models if accessible
+        if let appGroupDir = fm.containerURL(forSecurityApplicationGroupIdentifier: "group.org.voicegarden.mac")?.appendingPathComponent("models") {
+            let groupModelFile = appGroupDir.appendingPathComponent("\(pack.id).onnx")
+            let groupJsonFile = appGroupDir.appendingPathComponent("\(pack.id).onnx.json")
+            try? fm.removeItem(at: groupModelFile)
+            try? fm.removeItem(at: groupJsonFile)
+        }
+
+        // 3. Remove from registered plist
+        let plistPath = "/Users/Shared/VoiceGarden/registered_voices.plist"
+        if var list = NSArray(contentsOfFile: plistPath) as? [String] {
+            list.removeAll { $0 == pack.id || $0.contains(pack.id) }
+            (list as NSArray).write(toFile: plistPath, atomically: true)
+        }
+
+        // 4. Remove from groupDefaults
+        let appGroup = "group.org.voicegarden.mac"
+        if let groupDefaults = UserDefaults(suiteName: appGroup) {
+            var registered = groupDefaults.array(forKey: "voices") as? [String] ?? []
+            registered.removeAll { $0 == pack.id || $0.contains(pack.id) }
+            groupDefaults.set(registered, forKey: "voices")
+            groupDefaults.set(registered, forKey: "registered_system_voices")
+        }
+
+        refreshInstalledStatus()
+        statusMessage = "Unregistered and deleted '\(pack.name)'."
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            AVSpeechSynthesisProviderVoice.updateSpeechVoices()
+        }
+    }
+
+    private func clearAllVoicesAndReset() {
+        let fm = FileManager.default
+
+        // 1. Remove /Users/Shared/VoiceGarden
+        try? fm.removeItem(atPath: "/Users/Shared/VoiceGarden")
+
+        // 2. Remove AppGroup models directory
+        if let appGroupDir = fm.containerURL(forSecurityApplicationGroupIdentifier: "group.org.voicegarden.mac")?.appendingPathComponent("models") {
+            try? fm.removeItem(at: appGroupDir)
+        }
+
+        // 3. Reset groupDefaults
+        let appGroup = "group.org.voicegarden.mac"
+        if let groupDefaults = UserDefaults(suiteName: appGroup) {
+            groupDefaults.removeObject(forKey: "voices")
+            groupDefaults.removeObject(forKey: "registered_system_voices")
+        }
+
+        refreshInstalledStatus()
+        statusMessage = "Cleared all installed voices and reset registration."
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            AVSpeechSynthesisProviderVoice.updateSpeechVoices()
+        }
     }
 }
