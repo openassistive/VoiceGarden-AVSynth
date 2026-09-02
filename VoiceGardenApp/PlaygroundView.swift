@@ -234,9 +234,13 @@ struct PlaygroundView: View {
             groupDefaults.set(registered, forKey: "registered_system_voices")
         }
 
-        AVSpeechSynthesisProviderVoice.updateSpeechVoices()
-
-        statusText = "Registered '\(voice.name)' with macOS System Speech Services!"
+        statusText = "Registering '\(voice.name)' with macOS System Speech Services..."
+        DispatchQueue.global(qos: .userInitiated).async {
+            AVSpeechSynthesisProviderVoice.updateSpeechVoices()
+            DispatchQueue.main.async {
+                self.statusText = "Registered '\(voice.name)' with macOS System Speech Services!"
+            }
+        }
     }
 
     private func prepareAudioEngine(sampleRate: Double) {

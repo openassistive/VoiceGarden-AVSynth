@@ -3,7 +3,6 @@ import CoreAudioKit
 import VoiceGardenBridge
 import VoiceGardenBridgeC
 
-@objc(VoiceGardenAudioUnitFactory)
 public class VoiceGardenAudioUnitFactory: NSObject, AUAudioUnitFactory {
     private var audioUnit: AUAudioUnit?
 
