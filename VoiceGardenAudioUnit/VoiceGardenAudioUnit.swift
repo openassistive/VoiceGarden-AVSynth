@@ -108,76 +108,40 @@ public class VoiceGardenAudioUnit: AVSpeechSynthesisProviderAudioUnit {
         return URL(fileURLWithPath: "/Users/Shared/VoiceGarden/models")
     }
 
+    private let groupDefaults = UserDefaults(suiteName: "group.org.voicegarden.mac")
+
     /// List of user-registered VoiceGarden voices visible to macOS accessibility.
     public override var speechVoices: [AVSpeechSynthesisProviderVoice] {
         get {
-            var systemVoices: [AVSpeechSynthesisProviderVoice] = []
-            let groupDefaults = UserDefaults(suiteName: appGroupIdentifier) ?? .standard
-            let registeredIDs = (groupDefaults.array(forKey: "registered_system_voices") as? [String])
-                ?? (UserDefaults.standard.array(forKey: "registered_system_voices") as? [String])
+            let voices: [String] = (groupDefaults?.value(forKey: "voices") as? [String])
+                ?? (groupDefaults?.value(forKey: "registered_system_voices") as? [String])
                 ?? []
 
-            let fm = FileManager.default
-            let modelsDir = sharedModelsDirectory
-
-            // 1. Installed Local ONNX Models
-            if let files = try? fm.contentsOfDirectory(at: modelsDir, includingPropertiesForKeys: nil) {
-                for file in files where file.pathExtension == "onnx" {
-                    let voiceName = file.deletingPathExtension().lastPathComponent
-                    let voiceID = "org.voicegarden.mac.voice.\(voiceName)"
-                    let voice = AVSpeechSynthesisProviderVoice(
-                        name: "VoiceGarden \(voiceName.capitalized)",
-                        identifier: voiceID,
+            if voices.isEmpty {
+                return [
+                    AVSpeechSynthesisProviderVoice(
+                        name: "VoiceGarden Default Voice",
+                        identifier: "org.voicegarden.mac.voice.default",
                         primaryLanguages: ["en-US"],
                         supportedLanguages: ["en-US"]
                     )
-                    voice.version = "1.0.0"
-                    voice.gender = .unspecified
-                    voice.age = 30
-                    voice.voiceSize = 50_000_000
-                    systemVoices.append(voice)
-                }
+                ]
             }
 
-            // 2. User-registered voices from App
-            for voiceID in registeredIDs {
-                let cleanID = voiceID.replacingOccurrences(of: "org.voicegarden.mac.voice.", with: "").replacingOccurrences(of: "org.voicegarden.voice.", with: "")
-                let sysID = "org.voicegarden.mac.voice.\(cleanID)"
-                if !systemVoices.contains(where: { $0.identifier == sysID }) {
-                    let displayName = cleanID.replacingOccurrences(of: "cloud-", with: "").capitalized
-                    let voice = AVSpeechSynthesisProviderVoice(
-                        name: "VoiceGarden \(displayName)",
-                        identifier: sysID,
-                        primaryLanguages: ["en-US"],
-                        supportedLanguages: ["en-US"]
-                    )
-                    voice.version = "1.0.0"
-                    voice.gender = .unspecified
-                    voice.age = 30
-                    voice.voiceSize = 50_000_000
-                    systemVoices.append(voice)
-                }
-            }
-
-            if systemVoices.isEmpty {
-                let defaultVoice = AVSpeechSynthesisProviderVoice(
-                    name: "VoiceGarden Default Voice",
-                    identifier: "org.voicegarden.mac.voice.default",
+            return voices.map { voiceName in
+                let cleanID = voiceName
+                    .replacingOccurrences(of: "org.voicegarden.mac.voice.", with: "")
+                    .replacingOccurrences(of: "org.voicegarden.voice.", with: "")
+                let displayName = cleanID.replacingOccurrences(of: "cloud-", with: "").capitalized
+                return AVSpeechSynthesisProviderVoice(
+                    name: "VoiceGarden \(displayName)",
+                    identifier: "org.voicegarden.mac.voice.\(cleanID)",
                     primaryLanguages: ["en-US"],
                     supportedLanguages: ["en-US"]
                 )
-                defaultVoice.version = "1.0.0"
-                defaultVoice.gender = .unspecified
-                defaultVoice.age = 30
-                defaultVoice.voiceSize = 50_000_000
-                systemVoices.append(defaultVoice)
             }
-
-            return systemVoices
         }
-        set {
-            super.speechVoices = newValue
-        }
+        set { }
     }
 
     /// Handle a synthesis request from AVSpeechSynthesizer / VoiceOver / macOS.

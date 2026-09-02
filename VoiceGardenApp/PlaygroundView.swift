@@ -223,19 +223,20 @@ struct PlaygroundView: View {
         guard let voice = availableVoices.first(where: { $0.id == selectedVoiceID }) else { return }
 
         let appGroup = "group.org.voicegarden.mac"
-        let groupDefaults = UserDefaults(suiteName: appGroup) ?? .standard
-        var registered = groupDefaults.array(forKey: "registered_system_voices") as? [String] ?? []
+        guard let groupDefaults = UserDefaults(suiteName: appGroup) else { return }
+        var registered = groupDefaults.array(forKey: "voices") as? [String]
+            ?? groupDefaults.array(forKey: "registered_system_voices") as? [String]
+            ?? []
 
         if !registered.contains(voice.id) {
             registered.append(voice.id)
+            groupDefaults.set(registered, forKey: "voices")
             groupDefaults.set(registered, forKey: "registered_system_voices")
-            UserDefaults.standard.set(registered, forKey: "registered_system_voices")
         }
 
         AVSpeechSynthesisProviderVoice.updateSpeechVoices()
 
-        let sysVoices = AVSpeechSynthesisVoice.speechVoices().filter { $0.identifier.contains("voicegarden") || $0.name.contains("VoiceGarden") }
-        statusText = "Registered '\(voice.name)'! System speech detected \(sysVoices.count) VoiceGarden voice(s)."
+        statusText = "Registered '\(voice.name)' with macOS System Speech Services!"
     }
 
     private func prepareAudioEngine(sampleRate: Double) {
