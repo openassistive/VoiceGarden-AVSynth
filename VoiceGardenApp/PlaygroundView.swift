@@ -235,16 +235,23 @@ struct PlaygroundView: View {
             }
         }
 
-        // Always write to shared fallback location /Users/Shared/VoiceGarden/registered_voices.plist
-        let sharedDir = "/Users/Shared/VoiceGarden"
-        let plistPath = "\(sharedDir)/registered_voices.plist"
         let fm = FileManager.default
-        try? fm.createDirectory(atPath: sharedDir, withIntermediateDirectories: true)
+        let appSupportDir = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+            .appendingPathComponent("VoiceGarden")
+        try? fm.createDirectory(at: appSupportDir, withIntermediateDirectories: true)
 
-        var list = (NSArray(contentsOfFile: plistPath) as? [String]) ?? []
-        if !list.contains(voice.id) {
-            list.append(voice.id)
-            (list as NSArray).write(toFile: plistPath, atomically: true)
+        let appSupportPlist = appSupportDir.appendingPathComponent("registered_voices.plist").path
+        let sharedPlist = "/Users/Shared/VoiceGarden/registered_voices.plist"
+
+        for plistPath in [appSupportPlist, sharedPlist] {
+            if let parent = URL(string: plistPath)?.deletingLastPathComponent().path {
+                try? fm.createDirectory(atPath: parent, withIntermediateDirectories: true)
+            }
+            var list = (NSArray(contentsOfFile: plistPath) as? [String]) ?? []
+            if !list.contains(voice.id) {
+                list.append(voice.id)
+                (list as NSArray).write(toFile: plistPath, atomically: true)
+            }
         }
 
         statusText = "Registering '\(voice.name)' with macOS System Speech Services..."
@@ -283,14 +290,22 @@ struct PlaygroundView: View {
         var voices: [SelectableVoice] = []
 
         // Local ONNX Voices
-        let appGroupDir = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.org.voicegarden.mac")?.appendingPathComponent("models")
-            ?? URL(fileURLWithPath: "/Users/Shared/VoiceGarden/models")
-
         let fm = FileManager.default
-        if let files = try? fm.contentsOfDirectory(at: appGroupDir, includingPropertiesForKeys: nil) {
-            for file in files where file.pathExtension == "onnx" {
-                let name = file.deletingPathExtension().lastPathComponent
-                voices.append(SelectableVoice(id: name, name: name.capitalized, provider: "ONNX Local", language: "en-US", gender: "Neutral", path: file.path))
+        let appSupportModelsDir = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+            .appendingPathComponent("VoiceGarden/models")
+        let sharedModelsDir = URL(fileURLWithPath: "/Users/Shared/VoiceGarden/models")
+        let appGroupDir = fm.containerURL(forSecurityApplicationGroupIdentifier: "group.org.voicegarden.mac")?.appendingPathComponent("models")
+
+        var scannedNames = Set<String>()
+        for dirURL in [appSupportModelsDir, sharedModelsDir, appGroupDir].compactMap({ $0 }) {
+            if let files = try? fm.contentsOfDirectory(at: dirURL, includingPropertiesForKeys: nil) {
+                for file in files where file.pathExtension == "onnx" {
+                    let name = file.deletingPathExtension().lastPathComponent
+                    if !scannedNames.contains(name) {
+                        scannedNames.insert(name)
+                        voices.append(SelectableVoice(id: name, name: name.capitalized, provider: "ONNX Local", language: "en-US", gender: "Neutral", path: file.path))
+                    }
+                }
             }
         }
 
