@@ -21,7 +21,7 @@
 	<key>NSExtension</key>
 	<dict>
 		<key>NSExtensionPointIdentifier</key>
-		<string>com.apple.AudioUnit-UI</string>
+		<string>com.apple.AudioUnit</string>
 		<key>NSExtensionPrincipalClass</key>
 		<string>$(PRODUCT_MODULE_NAME).VoiceGardenAudioUnitFactory</string>
 		<key>NSExtensionAttributes</key>
@@ -38,9 +38,7 @@
 					<key>manufacturer</key>
 					<string>Vgdn</string>
 					<key>version</key>
-					<integer>1</integer>
-					<key>factoryFunction</key>
-					<string>VoiceGardenAudioUnitFactory</string>
+					<integer>67072</integer>
 					<key>sandboxSafe</key>
 					<true/>
 					<key>tags</key>

@@ -1,9 +1,12 @@
 import AVFoundation
+import CoreAudioKit
 import VoiceGardenBridge
 import VoiceGardenBridgeC
 
 @objc(VoiceGardenAudioUnitFactory)
 public class VoiceGardenAudioUnitFactory: NSObject, AUAudioUnitFactory {
+    private var audioUnit: AUAudioUnit?
+
     public override init() {
         super.init()
     }
@@ -11,19 +14,10 @@ public class VoiceGardenAudioUnitFactory: NSObject, AUAudioUnitFactory {
     public func beginRequest(with context: NSExtensionContext) {
     }
 
+    @objc
     public func createAudioUnit(with componentDescription: AudioComponentDescription) throws -> AUAudioUnit {
-        return try VoiceGardenAudioUnit(componentDescription: componentDescription, options: [])
-    }
-}
-
-@_cdecl("VoiceGardenAudioUnitFactory")
-public func VoiceGardenAudioUnitFactoryC(_ componentDescription: UnsafePointer<AudioComponentDescription>) -> UnsafeMutableRawPointer? {
-    let factory = VoiceGardenAudioUnitFactory()
-    do {
-        let au = try factory.createAudioUnit(with: componentDescription.pointee)
-        return Unmanaged.passRetained(au).toOpaque()
-    } catch {
-        return nil
+        audioUnit = try VoiceGardenAudioUnit(componentDescription: componentDescription, options: [])
+        return audioUnit!
     }
 }
 
@@ -34,8 +28,75 @@ public class VoiceGardenAudioUnit: AVSpeechSynthesisProviderAudioUnit {
     private var isCancelled: Bool = false
     private let appGroupIdentifier = "group.org.voicegarden.mac"
 
+    private var outputBus: AUAudioUnitBus
+    private var _outputBusses: AUAudioUnitBusArray!
+    private var format: AVAudioFormat
+    private var currentPCMBuffer: AVAudioPCMBuffer?
+    private var framePosition: AVAudioFramePosition = 0
+
+    @objc
     public override init(componentDescription: AudioComponentDescription, options: AudioComponentInstantiationOptions = []) throws {
+        let basicDescription = AudioStreamBasicDescription(
+            mSampleRate: 22_050,
+            mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagsNativeFloatPacked | kAudioFormatFlagIsNonInterleaved,
+            mBytesPerPacket: 4,
+            mFramesPerPacket: 1,
+            mBytesPerFrame: 4,
+            mChannelsPerFrame: 1,
+            mBitsPerChannel: 32,
+            mReserved: 0
+        )
+
+        self.format = AVAudioFormat(cmAudioFormatDescription: try! CMAudioFormatDescription(audioStreamBasicDescription: basicDescription))
+        self.outputBus = try AUAudioUnitBus(format: self.format)
+
         try super.init(componentDescription: componentDescription, options: options)
+
+        self._outputBusses = AUAudioUnitBusArray(
+            audioUnit: self,
+            busType: AUAudioUnitBusType.output,
+            busses: [self.outputBus]
+        )
+    }
+
+    public override var outputBusses: AUAudioUnitBusArray {
+        return _outputBusses
+    }
+
+    public override func allocateRenderResources() throws {
+        try super.allocateRenderResources()
+    }
+
+    public override var internalRenderBlock: AUInternalRenderBlock {
+        return { [weak self] actionFlags, timestamp, frameCount, outputBusNumber, outputAudioBufferList, _, _ in
+            guard let self = self else { return noErr }
+
+            let unsafeBuffer = UnsafeMutableAudioBufferListPointer(outputAudioBufferList)[0]
+            let frames = unsafeBuffer.mData!.assumingMemoryBound(to: Float32.self)
+
+            for frame in 0..<frameCount {
+                frames[Int(frame)] = 0.0
+            }
+
+            guard let currentBuffer = self.currentPCMBuffer else {
+                return noErr
+            }
+
+            let sourceBuffer = UnsafeMutableAudioBufferListPointer(currentBuffer.mutableAudioBufferList)[0]
+            let sourceFrames = sourceBuffer.mData!.assumingMemoryBound(to: Float32.self)
+
+            for frame in 0..<frameCount {
+                if self.framePosition < currentBuffer.frameLength {
+                    frames[Int(frame)] = sourceFrames[Int(self.framePosition)]
+                    self.framePosition += 1
+                } else {
+                    actionFlags.pointee = .offlineUnitRenderAction_Complete
+                    break
+                }
+            }
+            return noErr
+        }
     }
 
     /// Shared directory path for downloaded models and configuration.
