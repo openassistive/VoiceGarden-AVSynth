@@ -32,8 +32,9 @@ let package = Package(
             path: "VoiceGardenBridge/Sources/VoiceGardenBridge",
             linkerSettings: [
                 .unsafeFlags([
-                    "-L/Users/willwade/GitHub/VoiceGarden/floravox/target/release",
-                    "-L/Users/willwade/GitHub/VoiceGarden/floravox/target/debug",
+                    "-L/Users/willwade/GitHub/AACTools/VoiceGarden/floravox/target/release",
+                    "-L/Users/willwade/GitHub/AACTools/VoiceGarden/floravox/target/debug",
+                    "-Xlinker", "-rpath", "-Xlinker", "/Users/willwade/GitHub/AACTools/VoiceGarden/floravox/target/release",
                     "-lfloravox_capi"
                 ]),
                 .linkedFramework("CoreFoundation"),
@@ -52,7 +53,7 @@ let package = Package(
         ),
         .testTarget(
             name: "VoiceGardenBridgeTests",
-            dependencies: ["VoiceGardenBridge"],
+            dependencies: ["VoiceGardenBridge", "VoiceGardenAudioUnit"],
             path: "VoiceGardenBridge/Tests/VoiceGardenBridgeTests"
         )
     ]

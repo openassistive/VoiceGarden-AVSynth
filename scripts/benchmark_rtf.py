@@ -16,21 +16,33 @@ def run_benchmark():
     print("==================================================")
     print(" VoiceGarden-AVSynth macOS Performance Benchmark")
     print("==================================================")
-    
-    cargo_bin = "/Users/willwade/GitHub/VoiceGarden/floravox/target/release/floravox"
-    
+
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    floravox_dir = os.environ.get("FLORAVOX_DIR", os.path.join(repo_root, "..", "floravox"))
+    floravox_dir = os.path.abspath(floravox_dir)
+    cargo_bin = os.path.join(floravox_dir, "target", "release", "floravox")
+    model = os.environ.get(
+        "FLORAVOX_MODEL",
+        os.path.expanduser("~/.rust-tts-wrapper/floravox/en_US-amy-medium/en_US-amy-medium.onnx"),
+    )
+
     if not os.path.exists(cargo_bin):
         print(f"[!] Building floravox-cli in release mode...")
-        subprocess.run(["cargo", "build", "-p", "floravox-cli", "--release"], cwd="/Users/willwade/GitHub/VoiceGarden/floravox", check=True)
-    
+        subprocess.run(["cargo", "build", "-p", "floravox-cli", "--release"], cwd=floravox_dir, check=True)
+
+    if not os.path.exists(model):
+        print(f"[!] Model not found: {model}")
+        sys.exit(1)
+
     sample_text = "VoiceGarden brings native neural speech synthesis to macOS system accessibility features with real-time performance and offline privacy."
-    
+
     print(f"\nBenchmark Text: \"{sample_text}\"")
     print(f"Character Count: {len(sample_text)}")
-    
+    print(f"Model: {model}")
+
     # Run test synthesis
     t0 = time.time()
-    res = subprocess.run([cargo_bin, "synth", "--text", sample_text, "--out", "/tmp/benchmark_out.wav"], capture_output=True, text=True)
+    res = subprocess.run([cargo_bin, "synth", "--model", model, "--misaki", "us", "--text", sample_text, "--out", "/tmp/benchmark_out.wav"], capture_output=True, text=True)
     total_time = time.time() - t0
     
     print(f"\n[+] Synthesis Status Code: {res.returncode}")

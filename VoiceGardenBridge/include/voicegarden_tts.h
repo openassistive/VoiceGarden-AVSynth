@@ -58,6 +58,39 @@ int vg_tts_synthesize(
     void *user_data
 );
 
+/* Validate credentials for a remote cloud engine (elevenlabs, azure, openai, google, polly).
+ * Returns 0 on successful validation, or negative error code on failure. */
+/* Validate credentials for a remote cloud engine (elevenlabs, azure, openai, google, polly).
+ * Returns 0 on successful validation, or negative error code on failure. */
+int vg_tts_validate_credentials(
+    const char *provider,
+    const char *api_key,
+    const char *extra_param,
+    char *error_buf,
+    size_t error_buf_len
+);
+
+/* Voice metadata for dynamic voice listing */
+typedef struct {
+    const char *id;
+    const char *name;
+    const char *provider;
+    const char *language;
+    const char *gender;
+} VoiceGardenVoiceInfo;
+
+typedef void (*vg_tts_voice_info_callback)(const VoiceGardenVoiceInfo *info, void *user_data);
+
+/* Dynamically list available voices for a cloud or local provider.
+ * Returns count of voices found, or negative error code on failure. */
+int vg_tts_list_voices(
+    const char *provider,
+    const char *api_key,
+    const char *extra_param,
+    vg_tts_voice_info_callback callback,
+    void *user_data
+);
+
 #ifdef __cplusplus
 }
 #endif
