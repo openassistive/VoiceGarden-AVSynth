@@ -10,6 +10,8 @@ struct SelectableVoice: Identifiable, Hashable {
     let language: String
     let gender: String
     let path: String?
+    /// Engine that supplied this voice ("onnx-local" or a cloud engine id).
+    var engineID: String = "onnx-local"
 }
 
 struct VoiceGroup: Identifiable {
@@ -37,6 +39,7 @@ struct HighlightingTextRenderer: View {
 }
 
 struct PlaygroundView: View {
+    @ObservedObject private var engineStore = VoiceEngineStore.shared
     @State private var inputText: String = "Welcome to VoiceGarden on macOS! Neural speech synthesis is running offline natively."
     @State private var rate: Float = 1.0
     @State private var pitch: Float = 1.0
@@ -44,7 +47,7 @@ struct PlaygroundView: View {
     @State private var isPlaying: Bool = false
     @State private var highlightedRange: NSRange? = nil
     @State private var statusText: String = "Ready for synthesis"
-    
+
     @State private var selectedEngineFilter: String = "All"
     @State private var availableVoices: [SelectableVoice] = []
     @State private var selectedVoiceID: String = ""
@@ -53,33 +56,16 @@ struct PlaygroundView: View {
     @State private var audioEngine = AVAudioEngine()
     @State private var playerNode = AVAudioPlayerNode()
 
+    /// Only engines the user has enabled AND configured appear as filters.
     var engineFilters: [String] {
-        var filters = ["All", "ONNX Local"]
-        let groupDefaults = UserDefaults(suiteName: "group.org.voicegarden.mac") ?? .standard
-        let stdDefaults = UserDefaults.standard
-
-        func hasKey(_ key: String) -> Bool {
-            if let val = groupDefaults.string(forKey: key), !val.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
-            return !(stdDefaults.string(forKey: key) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }
-
-        if hasKey("azure_speech_key") { filters.append("Azure Speech") }
-        if hasKey("elevenlabs_api_key") { filters.append("ElevenLabs") }
-        if hasKey("openai_api_key") { filters.append("OpenAI Speech") }
-        if hasKey("google_tts_key") { filters.append("Google Cloud") }
-        if hasKey("aws_polly_key") { filters.append("Amazon Polly") }
-        if hasKey("watson_key") { filters.append("IBM Watson") }
-        if hasKey("cartesia_key") { filters.append("Cartesia AI") }
-        if hasKey("deepgram_key") { filters.append("Deepgram Aura") }
-        if hasKey("playht_key") { filters.append("Play.ht") }
-        if hasKey("rime_key") { filters.append("Rime AI") }
-        if hasKey("inworld_key") { filters.append("Inworld AI") }
-        return filters
+        ["All"] + engineStore.usableEngines().map(\.name)
     }
 
     var groupedVoices: [VoiceGroup] {
         let filtered = availableVoices.filter { voice in
             if selectedEngineFilter == "All" { return true }
+            // Match on the engine that supplied the voice, not the display name.
+            if let engine = engineStore.engine(withID: voice.engineID), engine.name == selectedEngineFilter { return true }
             return voice.provider == selectedEngineFilter
         }
         let dictionary = Dictionary(grouping: filtered, by: { $0.provider })
@@ -332,66 +318,44 @@ struct PlaygroundView: View {
 
     private func loadAvailableVoices() {
         var voices: [SelectableVoice] = []
+        let usable = engineStore.usableEngines()
+        let usableIDs = Set(usable.map(\.id))
 
-        // Local ONNX Voices
-        let fm = FileManager.default
-        let appSupportModelsDir = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-            .appendingPathComponent("VoiceGarden/models")
-        let sharedModelsDir = URL(fileURLWithPath: "/Users/Shared/VoiceGarden/models")
-        let appGroupDir = fm.containerURL(forSecurityApplicationGroupIdentifier: "group.org.voicegarden.mac")?.appendingPathComponent("models")
+        // Local ONNX Voices — only when the local engine is enabled
+        if usableIDs.contains("onnx-local") {
+            let fm = FileManager.default
+            let appSupportModelsDir = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+                .appendingPathComponent("VoiceGarden/models")
+            let sharedModelsDir = URL(fileURLWithPath: "/Users/Shared/VoiceGarden/models")
+            let appGroupDir = fm.containerURL(forSecurityApplicationGroupIdentifier: VoiceEngineStore.appGroupID)?.appendingPathComponent("models")
 
-        var scannedNames = Set<String>()
-        for dirURL in [appSupportModelsDir, sharedModelsDir, appGroupDir].compactMap({ $0 }) {
-            if let files = try? fm.contentsOfDirectory(at: dirURL, includingPropertiesForKeys: nil) {
-                for file in files where file.pathExtension == "onnx" {
-                    let name = file.deletingPathExtension().lastPathComponent
-                    if !scannedNames.contains(name) {
-                        scannedNames.insert(name)
-                        voices.append(SelectableVoice(id: name, name: name.capitalized, provider: "ONNX Local", language: "en-US", gender: "Neutral", path: file.path))
+            var scannedNames = Set<String>()
+            for dirURL in [appSupportModelsDir, sharedModelsDir, appGroupDir].compactMap({ $0 }) {
+                if let files = try? fm.contentsOfDirectory(at: dirURL, includingPropertiesForKeys: nil) {
+                    for file in files where file.pathExtension == "onnx" {
+                        let name = file.deletingPathExtension().lastPathComponent
+                        if !scannedNames.contains(name) {
+                            scannedNames.insert(name)
+                            voices.append(SelectableVoice(id: name, name: name.capitalized, provider: "ONNX Local (floravox)", language: "en-US", gender: "Neutral", path: file.path, engineID: "onnx-local"))
+                        }
                     }
                 }
             }
         }
 
-        let groupDefaults = UserDefaults(suiteName: "group.org.voicegarden.mac") ?? .standard
-        let stdDefaults = UserDefaults.standard
-
-        func getSetting(_ key: String) -> String {
-            if let val = groupDefaults.string(forKey: key), !val.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return val
-            }
-            return stdDefaults.string(forKey: key) ?? ""
-        }
-
-        // Dynamically fetch cloud voices using Rust C FFI (VoiceGardenEngine.listVoices)
-        let cloudProviders = [
-            ("azure", "azure_speech_key", "azure_region"),
-            ("elevenlabs", "elevenlabs_api_key", ""),
-            ("openai", "openai_api_key", ""),
-            ("google", "google_tts_key", ""),
-            ("aws", "aws_polly_key", ""),
-            ("watson", "watson_key", ""),
-            ("wit", "wit_key", ""),
-            ("cartesia", "cartesia_key", ""),
-            ("deepgram", "deepgram_key", ""),
-            ("playht", "playht_key", ""),
-            ("rime", "rime_key", ""),
-            ("inworld", "inworld_key", "")
-        ]
-
-        for (prov, keyName, extraName) in cloudProviders {
-            let key = getSetting(keyName)
-            if !key.isEmpty {
-                let extra = extraName.isEmpty ? "" : getSetting(extraName)
-                let dynamicVoices = VoiceGardenEngine.listVoices(provider: prov, apiKey: key, extraParam: extra)
-                for v in dynamicVoices {
-                    voices.append(SelectableVoice(id: v.id, name: v.name, provider: v.provider, language: v.language, gender: v.gender, path: nil))
-                }
+        // Cloud voices — fetched live, but only for enabled+configured engines
+        for engine in usable where engine.kind == .cloud {
+            let key = VoiceEngineStore.credentialValue(for: engine)
+            guard !key.isEmpty else { continue }
+            let extra = VoiceEngineStore.extraValue(for: engine)
+            let dynamicVoices = VoiceGardenEngine.listVoices(provider: engine.id, apiKey: key, extraParam: extra)
+            for v in dynamicVoices {
+                voices.append(SelectableVoice(id: v.id, name: v.name, provider: engine.name, language: v.language, gender: v.gender, path: nil, engineID: engine.id))
             }
         }
 
         if voices.isEmpty {
-            voices.append(SelectableVoice(id: "default-fallback", name: "VoiceGarden Default", provider: "Fallback", language: "en-US", gender: "Neutral", path: nil))
+            voices.append(SelectableVoice(id: "default-fallback", name: "VoiceGarden Default", provider: "Fallback", language: "en-US", gender: "Neutral", path: nil, engineID: "onnx-local"))
         }
 
         self.availableVoices = voices
@@ -414,19 +378,13 @@ struct PlaygroundView: View {
         isPlaying = true
         statusText = "Synthesizing with \(selectedVoice.name)..."
 
-        // Handle Cloud Voice Synthesis (Azure / ElevenLabs / OpenAI)
+        // Handle Cloud Voice Synthesis (Azure for now — other engines as the
+        // bridge gains synthesize paths)
         if selectedVoice.path == nil {
-            let groupDefaults = UserDefaults(suiteName: "group.org.voicegarden.mac") ?? .standard
-            let stdDefaults = UserDefaults.standard
-
-            func getSetting(_ key: String) -> String {
-                if let val = groupDefaults.string(forKey: key), !val.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return val }
-                return stdDefaults.string(forKey: key) ?? ""
-            }
-
-            if selectedVoice.provider == "Azure Speech" {
-                let key = getSetting("azure_speech_key")
-                let region = getSetting("azure_region")
+            if selectedVoice.engineID == "azure" {
+                guard let azureEngine = engineStore.engine(withID: "azure") else { return }
+                let key = VoiceEngineStore.credentialValue(for: azureEngine)
+                let region = VoiceEngineStore.extraValue(for: azureEngine)
                 statusText = "Synthesizing with Azure (\(selectedVoice.name))..."
 
                 VoiceGardenEngine.synthesizeAzureCloudVoice(

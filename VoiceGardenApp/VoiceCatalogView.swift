@@ -1,5 +1,6 @@
 import SwiftUI
 import AVFoundation
+import VoiceGardenBridge
 
 struct VoiceModelPack: Identifiable, Hashable {
     let id: String
@@ -13,7 +14,10 @@ struct VoiceModelPack: Identifiable, Hashable {
 }
 
 struct VoiceCatalogView: View {
+    @ObservedObject private var engineStore = VoiceEngineStore.shared
     @State private var voicePacks: [VoiceModelPack] = []
+    @State private var cloudVoicesByEngine: [String: [VoiceInfo]] = [:]
+    @State private var cloudLoading: Set<String> = []
     @State private var searchText: String = ""
     @State private var selectedLanguageFilter: String = "All"
     @State private var isLoadingCatalog: Bool = false
@@ -45,7 +49,7 @@ struct VoiceCatalogView: View {
                     Text("VoiceGarden Neural Catalog")
                         .font(.title)
                         .bold()
-                    Text("Browse and download offline neural voices for macOS accessibility")
+                    Text("Browse and download offline neural voices, and browse live cloud voices — gated by the engines you enable in Voice Engines")
                         .font(.subheadline)
                         .foregroundColor(.secondary)
                 }
@@ -90,6 +94,25 @@ struct VoiceCatalogView: View {
                 }
                 .pickerStyle(.menu)
                 .frame(maxWidth: 220)
+            }
+
+            if !engineStore.isEnabled("onnx-local") {
+                HStack {
+                    Image(systemName: "cpu")
+                    Text("ONNX Local is disabled — enable it in Voice Engines to browse downloadable offline voices.")
+                        .font(.callout)
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    Button("Open Voice Engines") { NotificationCenter.default.post(name: .switchToEnginesTab, object: nil) }
+                        .buttonStyle(.bordered)
+                }
+                .padding(12)
+                .background(Color(NSColor.controlBackgroundColor))
+                .cornerRadius(8)
+            }
+
+            ForEach(cloudEngineSections) { engine in
+                cloudEngineSection(engine)
             }
 
             List(filteredPacks) { pack in
@@ -150,7 +173,7 @@ struct VoiceCatalogView: View {
                     .font(.footnote)
                     .foregroundColor(.secondary)
                 Spacer()
-                Text("\(filteredPacks.count) voices available")
+                Text(engineStore.isEnabled("onnx-local") ? "\(filteredPacks.count) offline voices available" : "Offline catalog hidden (ONNX Local disabled)")
                     .font(.footnote)
                     .foregroundColor(.secondary)
             }
@@ -480,6 +503,80 @@ struct VoiceCatalogView: View {
 
         DispatchQueue.global(qos: .userInitiated).async {
             AVSpeechSynthesisProviderVoice.updateSpeechVoices()
+        }
+    }
+
+    // MARK: - Cloud engine sections (Voice Store shows enabled engines' voices)
+
+    var cloudEngineSections: [VoiceEngine] {
+        engineStore.usableEngines().filter { $0.kind == .cloud }
+    }
+
+    @ViewBuilder
+    private func cloudEngineSection(_ engine: VoiceEngine) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Image(systemName: engine.iconName)
+                    .foregroundStyle(.secondary)
+                Text("\(engine.name) — live voices")
+                    .font(.headline)
+                Text("nothing to download — synthesized via API")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if cloudLoading.contains(engine.id) {
+                    ProgressView().scaleEffect(0.8)
+                } else {
+                    Button("Refresh") { loadCloudVoices(for: engine) }
+                        .buttonStyle(.borderless)
+                }
+            }
+            if let voices = cloudVoicesByEngine[engine.id], !voices.isEmpty {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 240), spacing: 8)], spacing: 8) {
+                    ForEach(voices.prefix(24)) { voice in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(voice.name)
+                                .font(.subheadline)
+                                .lineLimit(1)
+                            Text("\(voice.language) • \(voice.gender)")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color(NSColor.controlBackgroundColor))
+                        .cornerRadius(6)
+                    }
+                }
+                if voices.count > 24 {
+                    Text("+ \(voices.count - 24) more voices available in the Playground voice picker")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                }
+            } else if !cloudLoading.contains(engine.id) {
+                Text("No voices loaded — hit Refresh.")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .padding(12)
+        .background(Color.accentColor.opacity(0.05))
+        .cornerRadius(8)
+        .onAppear { loadCloudVoices(for: engine) }
+    }
+
+    private func loadCloudVoices(for engine: VoiceEngine) {
+        guard cloudVoicesByEngine[engine.id] == nil else { return }
+        let key = VoiceEngineStore.credentialValue(for: engine)
+        guard !key.isEmpty else { return }
+        cloudLoading.insert(engine.id)
+        let extra = VoiceEngineStore.extraValue(for: engine)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let voices = VoiceGardenEngine.listVoices(provider: engine.id, apiKey: key, extraParam: extra)
+            DispatchQueue.main.async {
+                self.cloudVoicesByEngine[engine.id] = voices
+                self.cloudLoading.remove(engine.id)
+            }
         }
     }
 }

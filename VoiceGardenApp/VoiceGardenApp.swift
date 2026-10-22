@@ -28,12 +28,15 @@ struct ContentView: View {
                 }
                 .tag(1)
 
-            CredentialManagerView()
+            VoiceEnginesView()
                 .tabItem {
-                    Label("Cloud Engines", systemImage: "key.fill")
+                    Label("Voice Engines", systemImage: "switch.2")
                 }
                 .tag(2)
         }
         .frame(minWidth: 700, minHeight: 500)
+        .onReceive(NotificationCenter.default.publisher(for: .switchToEnginesTab)) { _ in
+            selectedTab = 2
+        }
     }
 }
