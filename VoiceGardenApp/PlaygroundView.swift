@@ -33,7 +33,7 @@ struct PlaygroundView: View {
                         Text("\(voice.name) (\(voice.languageTags.joined(separator: ", ")))").tag(voice.id)
                     }
                 }
-                if let voice = selectedVoice, voice.canRegister {
+                if let voice = selectedVoice, voice.canRegister, voice.model == nil, voice.cloneID == nil {
                     Button(store.isRegistered(voice) ? "Unregister" : "Register for System Speech") {
                         store.toggleRegistration(voice)
                     }

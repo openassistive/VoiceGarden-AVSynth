@@ -1,4 +1,5 @@
 mod google_clone;
+mod provider_ssml;
 mod qwen_model;
 
 use rust_tts_wrapper::{
@@ -49,6 +50,13 @@ fn ffi_json(call: impl FnOnce() -> Result<Value, String>) -> *mut c_char {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(call))
             .unwrap_or_else(|_| Err("The speech runtime encountered an internal error.".into())),
     )
+}
+
+#[no_mangle]
+extern "C" fn vg_provider_speech_plan(text: *const c_char) -> *mut c_char {
+    ffi_json(|| {
+        serde_json::to_value(provider_ssml::speech_plan(read(text))?).map_err(|e| e.to_string())
+    })
 }
 
 #[no_mangle]
@@ -128,6 +136,33 @@ fn omnivoice_files(model_id: &str) -> Option<(String, String)> {
 
 type Progress = extern "C" fn(f64, *const c_char, *mut c_void);
 type Cancel = extern "C" fn(*mut c_void) -> bool;
+
+#[no_mangle]
+extern "C" fn vg_model_details() -> *mut c_char {
+    ffi_json(|| {
+        let mut details = serde_json::Map::new();
+        for (id, model) in sherpa_onnx_models::models() {
+            details.insert(
+                id.clone(),
+                json!({
+                    "developer": model.developer,
+                    "quantization": model.quantization,
+                    "voiceNames": model.voice_names,
+                }),
+            );
+        }
+        details.insert(
+            qwen_model::ID.into(),
+            json!({
+                "choices": rust_tts_wrapper::qwen3_local_support::supported_languages()
+                    .iter()
+                    .map(|(id, _, display, _)| json!({ "id": id, "name": display }))
+                    .collect::<Vec<_>>(),
+            }),
+        );
+        Ok(Value::Object(details))
+    })
+}
 
 #[no_mangle]
 extern "C" fn vg_qwen_model() -> *mut c_char {

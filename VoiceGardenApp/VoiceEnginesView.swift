@@ -6,6 +6,7 @@ import VoiceGardenBridge
 struct VoiceEnginesView: View {
     @EnvironmentObject private var store: VoiceEngineStore
     @State private var selection: String?
+    let browse: (String) -> Void
 
     var body: some View {
         HSplitView {
@@ -25,19 +26,20 @@ struct VoiceEnginesView: View {
             .frame(minWidth: 230, idealWidth: 260)
 
             if let selection, let engine = store.engine(selection) {
-                EngineSettingsView(engine: engine).id(selection)
+                EngineSettingsView(engine: engine, browse: browse).id(selection)
             } else {
                 ContentUnavailableView(store.setupError ?? "Select a voice engine", systemImage: "switch.2")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .onAppear { if selection == nil { selection = store.engines.first?.id } }
+        .onAppear { if selection == nil { selection = store.engine("sherpaonnx")?.id ?? store.engines.first?.id } }
     }
 }
 
 private struct EngineSettingsView: View {
     @EnvironmentObject private var store: VoiceEngineStore
     let engine: EngineSetup
+    let browse: (String) -> Void
     @State private var values: [String: String] = [:]
     @State private var status = ""
     @State private var working = false
@@ -54,33 +56,14 @@ private struct EngineSettingsView: View {
                     get: { store.enabled.contains(engine.id) },
                     set: { store.setEnabled(engine.id, $0) }
                 ))
-                if engine.id == "sherpaonnx" {
-                    Text("Install Sherpa models in Voice Store.")
-                        .foregroundStyle(.secondary)
+                if store.enabled.contains(engine.id),
+                   store.models.contains(where: { $0.engine == engine.id && !$0.requiresReference })
+                    || (engine.capabilities.requiresInternet && store.isConfigured(engine)) {
+                    Button("Browse Voices") { browse(engine.id) }
                 }
                 if engine.id == "pocket" {
                     Text("Pocket requires an extracted model bundle and a reference WAV. Its phoneme bundle accepts IPA input.")
                         .foregroundStyle(.secondary)
-                }
-            }
-            if downloadableGGUF {
-                Section("Model") {
-                    ForEach(store.models.filter { $0.engine == engine.id }) { model in
-                        LabeledContent {
-                            HStack {
-                                if model.installed { Label("Installed", systemImage: "checkmark.circle") }
-                                ModelInstallControl(model: model)
-                            }
-                        } label: {
-                            VStack(alignment: .leading) {
-                                Text(model.name)
-                                Text(ByteCountFormatter.string(fromByteCount: Int64(model.filesizeMb * 1_000_000),
-                                                               countStyle: .file))
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                    if !store.modelStatus.isEmpty { Text(store.modelStatus).foregroundStyle(.secondary) }
                 }
             }
             if !engine.fields.isEmpty {

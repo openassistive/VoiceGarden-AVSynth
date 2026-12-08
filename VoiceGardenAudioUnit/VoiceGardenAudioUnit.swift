@@ -3,8 +3,6 @@ import CoreAudioKit
 import VoiceGardenBridge
 
 public class VoiceGardenAudioUnitFactory: NSObject, AUAudioUnitFactory {
-    private var audioUnit: AUAudioUnit?
-
     public override init() {
         super.init()
     }
@@ -14,8 +12,7 @@ public class VoiceGardenAudioUnitFactory: NSObject, AUAudioUnitFactory {
 
     @objc
     public func createAudioUnit(with componentDescription: AudioComponentDescription) throws -> AUAudioUnit {
-        audioUnit = try VoiceGardenAudioUnit(componentDescription: componentDescription, options: [])
-        return audioUnit!
+        try VoiceGardenAudioUnit(componentDescription: componentDescription, options: [])
     }
 }
 
@@ -98,8 +95,7 @@ public final class VoiceGardenAudioUnit: AVSpeechSynthesisProviderAudioUnit {
             return VoiceGardenStorage.registrations.compactMap { registration in
                 let voice = registration.voice
                 guard voice.canRegister, enabled.contains(voice.engine) else { return nil }
-                return AVSpeechSynthesisProviderVoice(name: "VoiceGarden \(voice.name)",
-                    identifier: VoiceGardenStorage.voicePrefix + registration.id,
+                return AVSpeechSynthesisProviderVoice(name: registration.systemName, identifier: registration.systemIdentifier,
                     primaryLanguages: Array(voice.languageTags.prefix(1)), supportedLanguages: voice.languageTags)
             }
         }
@@ -120,10 +116,7 @@ public final class VoiceGardenAudioUnit: AVSpeechSynthesisProviderAudioUnit {
         previous?.stop()
 
         let identifier = request.voice.identifier
-        let registration = VoiceGardenStorage.registrations.first {
-            let raw = VoiceGardenStorage.voicePrefix + $0.id
-            return identifier == raw || identifier == "org.voicegarden.mac.AudioUnit." + raw
-        }
+        let registration = VoiceGardenStorage.registrations.first { $0.matchesSystemIdentifier(identifier) }
         guard let voice = registration?.voice, voice.canRegister,
               VoiceGardenStorage.enabledEngines.contains(voice.engine) else {
             finish(id: id, request: request, buffer: nil, markers: [])
@@ -131,6 +124,7 @@ public final class VoiceGardenAudioUnit: AVSpeechSynthesisProviderAudioUnit {
         }
 
         do {
+            let plan = try ProviderSpeechRun.parse(request.ssmlRepresentation)
             let settings = try VoiceGardenStorage.synthesisSettings(for: voice)
             let engine = try VoiceGardenEngine(engine: voice.engine, settings: settings)
             let active = stateLock.withLock {
@@ -139,18 +133,59 @@ public final class VoiceGardenAudioUnit: AVSpeechSynthesisProviderAudioUnit {
                 return true
             }
             guard active else { return }
-            let rate = outputBus.format.sampleRate
-            let audio = try engine.synthesize(request.ssmlRepresentation, voice: voice.voice)
-            let buffer = try audio.pcmBuffer(sampleRate: rate)
-            let markers = audio.markers.map {
-                AVSpeechSynthesisMarker(wordRange: $0.range,
-                    atByteSampleOffset: Int($0.start * rate) * MemoryLayout<Float>.size)
+            let result = try render(plan, with: engine, voice: voice.voice) {
+                self.stateLock.withLock { self.requestID == id }
             }
-            finish(id: id, request: request, buffer: buffer, markers: markers)
+            finish(id: id, request: request, buffer: result?.0, markers: result?.1 ?? [])
         } catch {
             NSLog("[VoiceGardenAudioUnit] Synthesis failed for %@: %@", identifier, error.localizedDescription)
             finish(id: id, request: request, buffer: nil, markers: [])
         }
+    }
+
+    private func render(_ plan: [ProviderSpeechRun], with engine: VoiceGardenEngine, voice: String,
+                        isCurrent: () -> Bool) throws -> (AVAudioPCMBuffer, [AVSpeechSynthesisMarker])? {
+        let rate = outputBus.format.sampleRate
+        var parts: [(audio: AVAudioPCMBuffer?, pause: Int)] = []
+        var frameCount = 0
+        var markers: [AVSpeechSynthesisMarker] = []
+
+        for run in plan {
+            guard isCurrent() else { return nil }
+            let pause = Int((Double(run.pauseAfterMs) * rate / 1000).rounded())
+            var pcm: AVAudioPCMBuffer?
+            if !run.text.isEmpty {
+                let audio = try engine.synthesize(run.text, voice: voice, options: run.options)
+                pcm = try audio.pcmBuffer(sampleRate: rate)
+                markers += run.requestMarkers(audio.markers).map { marker in
+                    AVSpeechSynthesisMarker(wordRange: marker.range,
+                        atByteSampleOffset: (frameCount + Int(marker.start * rate)) * MemoryLayout<Float>.size)
+                }
+            }
+            parts.append((pcm, pause))
+            frameCount += Int(pcm?.frameLength ?? 0) + pause
+        }
+
+        guard frameCount > 0 else { return nil }
+        if parts.count == 1, let audio = parts[0].audio, parts[0].pause == 0 {
+            return (audio, markers)
+        }
+        guard let frames = AVAudioFrameCount(exactly: frameCount),
+              let buffer = AVAudioPCMBuffer(pcmFormat: outputBus.format, frameCapacity: frames),
+              let output = buffer.floatChannelData?[0] else {
+            throw VoiceGardenError("Could not allocate the combined speech audio.")
+        }
+        buffer.frameLength = frames
+        var offset = 0
+        for (audio, pause) in parts {
+            if let audio, let source = audio.floatChannelData?[0] {
+                output.advanced(by: offset).update(from: source, count: Int(audio.frameLength))
+                offset += Int(audio.frameLength)
+            }
+            output.advanced(by: offset).update(repeating: 0, count: pause)
+            offset += pause
+        }
+        return (buffer, markers)
     }
 
     private func finish(id: UUID, request: AVSpeechSynthesisProviderRequest, buffer: AVAudioPCMBuffer?,

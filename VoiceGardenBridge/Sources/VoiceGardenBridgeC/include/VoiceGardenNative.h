@@ -33,6 +33,7 @@ typedef void (*VoiceGardenAudio)(const uint8_t *data, size_t count, uint32_t pcm
 typedef void (*VoiceGardenBoundary)(const char *word, float start, float end, void *context);
 
 void vg_free_json(char *json);
+char *vg_provider_speech_plan(const char *text);
 char *vg_engine_create(const char *engine, const char *credentials, vg_engine **out);
 void vg_engine_free(vg_engine *engine);
 void vg_engine_stop(const vg_engine *engine);
@@ -41,6 +42,7 @@ char *vg_engine_synthesize(const vg_engine *engine, const char *text, const char
                            float rate, float pitch, float volume, VoiceGardenAudio audio,
                            VoiceGardenBoundary boundary, void *context);
 void vg_estimate_boundaries(const char *text, float duration, VoiceGardenBoundary boundary, void *context);
+char *vg_model_details(void);
 char *vg_qwen_model(void);
 char *vg_qwen_install(VoiceGardenInstallProgress progress, VoiceGardenInstallCancelled cancel, void *context);
 char *vg_qwen_uninstall(void);

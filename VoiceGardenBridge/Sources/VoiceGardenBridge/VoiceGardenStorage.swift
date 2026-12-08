@@ -5,6 +5,7 @@ import VoiceGardenBridgeC
 public enum VoiceGardenStorage {
     public static let appGroup = "group.org.voicegarden.mac"
     public static let voicePrefix = "org.voicegarden.mac.voice."
+    private static let providerPrefix = "org.voicegarden.mac.AudioUnit."
     public static let changed = Notification.Name("org.voicegarden.mac.voicesChanged")
 
     private static let defaults = UserDefaults(suiteName: appGroup) ?? .standard
@@ -70,16 +71,30 @@ public enum VoiceGardenStorage {
         defaults.set(values, forKey: "engine_settings_\(engine)")
     }
 
-    public struct Registration: Codable, Identifiable, Sendable {
+    public struct Registration: Codable, Equatable, Identifiable, Sendable {
         public let id: String
         public let voice: Voice
+
+        public var systemName: String { "VoiceGarden \(voice.name)" }
+        public var systemIdentifier: String { VoiceGardenStorage.voicePrefix + id }
+        public var qualifiedSystemIdentifier: String { VoiceGardenStorage.providerPrefix + systemIdentifier }
+
+        public func matchesSystemIdentifier(_ identifier: String) -> Bool {
+            identifier == systemIdentifier || identifier == qualifiedSystemIdentifier
+        }
     }
 
     public static var registrations: [Registration] { read(registrationsKey) }
 
     public static func register(_ voice: Voice) {
         guard voice.canRegister else { return }
-        var entries = registrations.filter { $0.id != voice.id }
+        var entries = registrations
+        if let index = entries.firstIndex(where: { $0.voice.id == voice.id }) {
+            guard entries[index].voice != voice else { return }
+            entries[index] = .init(id: entries[index].id, voice: voice)
+            write(entries, key: registrationsKey)
+            return
+        }
         entries.append(.init(id: voice.id, voice: voice))
         if voice.engine == "sherpaonnx", let model = voice.model, model.hasPrefix("piper-") {
             let legacy = String(model.dropFirst("piper-".count))
@@ -95,6 +110,22 @@ public enum VoiceGardenStorage {
             }
         }
         write(entries, key: registrationsKey)
+    }
+
+    public static func updateRegistrationNames(using models: [LocalModel]) -> Bool {
+        let current = registrations
+        var seen = Set<String>()
+        let updated = current.compactMap { entry -> Registration? in
+            guard seen.insert(entry.voice.id).inserted else { return nil }
+            guard entry.voice.cloneID == nil,
+                  let model = models.first(where: { $0.id == entry.voice.model && $0.engine == entry.voice.engine }) else {
+                return entry
+            }
+            return Registration(id: entry.id, voice: model.namedVoice(entry.voice))
+        }
+        guard updated.map(\.voice) != current.map(\.voice) else { return false }
+        write(updated, key: registrationsKey)
+        return true
     }
 
     public static func unregister(voice: Voice) {

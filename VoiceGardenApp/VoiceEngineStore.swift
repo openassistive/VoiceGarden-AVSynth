@@ -14,11 +14,20 @@ final class VoiceEngineStore: ObservableObject {
     @Published private(set) var modelOperation: String?
     @Published private(set) var modelProgress: Double?
     @Published private(set) var modelStatus = ""
+    @Published private(set) var systemVoiceIdentifiers: Set<String> = []
+    @Published private(set) var checkingSystemVoices = false
     private var cancellation: InstallCancellation?
+    private var systemQueryInFlight = false
+    private var systemRefresh: Task<Void, Never>?
+    private var lastAdvertisedRegistrations: [VoiceGardenStorage.Registration]
     let engines: [EngineSetup]
     let setupError: String?
 
     init() {
+        let enabledEngines = VoiceGardenStorage.enabledEngines
+        lastAdvertisedRegistrations = VoiceGardenStorage.registrations.filter {
+            enabledEngines.contains($0.voice.engine)
+        }
         do {
             engines = try VoiceGardenRuntime.engineSetups().sorted { $0.name < $1.name }
             setupError = nil
@@ -65,16 +74,25 @@ final class VoiceEngineStore: ObservableObject {
         guard enabled.contains(id) else { return [] }
         let all = clones.compactMap(\.voice).filter { $0.engine == id } + (voiceLists[id] ?? [])
         var seen = Set<String>()
-        return all.filter { seen.insert($0.id).inserted }
+        let unique = all.filter { seen.insert($0.id).inserted }
+        let counts = Dictionary(grouping: unique, by: { $0.name.lowercased() }).mapValues(\.count)
+        return unique.map { voice in
+            guard counts[voice.name.lowercased(), default: 0] > 1, !voice.canRegister else { return voice }
+            return voice.renamed(to: "\(voice.name) (\(voice.voice))")
+        }
     }
 
     func loadVoices(_ id: String, reload: Bool = false) async {
         guard let engine = engine(id), enabled.contains(id), !loadingVoices.contains(id),
               reload || voiceLists[id] == nil else { return }
         if id == "avsynth" {
-            voiceLists[id] = AVSpeechSynthesisVoice.speechVoices()
-                .filter { !$0.identifier.hasPrefix(VoiceGardenStorage.voicePrefix) }
-                .map { Voice(engine: id, voice: $0.identifier, name: $0.name, languages: [$0.language]) }
+            loadingVoices.insert(id)
+            defer { loadingVoices.remove(id) }
+            voiceLists[id] = await Task.detached(priority: .userInitiated) {
+                AVSpeechSynthesisVoice.speechVoices()
+                    .filter { !$0.identifier.contains(VoiceGardenStorage.voicePrefix) }
+                    .map { Voice(engine: id, voice: $0.identifier, name: $0.name, languages: [$0.language]) }
+            }.value
             return
         }
         loadingVoices.insert(id)
@@ -86,15 +104,14 @@ final class VoiceEngineStore: ObservableObject {
         do {
             let voices = try await Task.detached(priority: .userInitiated) {
                 let installed = if id == "sherpaonnx" || id == "omnivoice-local" {
-                    try VoiceGardenRuntime.installedVoices().filter { $0.engine == id }
+                    try VoiceGardenRuntime.installedVoices().compactMap { voice -> Voice? in
+                        guard voice.engine == id,
+                              let model = managed.first(where: { $0.id == voice.model }) else { return nil }
+                        return model.namedVoice(voice)
+                    }
                 } else { [Voice]() }
                 if id == "qwen3-local", let model = managed.first {
-                    let runtime = try VoiceGardenEngine(engine: id,
-                        settings: credentials.merging(["modelId": model.id]) { _, selected in selected })
-                    return try runtime.voices(engine: id).map {
-                        Voice(engine: id, model: model.id, voice: $0.voice, name: $0.name,
-                              languages: $0.languages, gender: $0.gender)
-                    }
+                    return try VoiceGardenRuntime.installedVoices(for: model)
                 }
                 let hasManualModel = !(credentials["modelPath"] ?? "").isEmpty
                 if (id == "sherpaonnx" && !hasManualModel) || !ready
@@ -111,34 +128,67 @@ final class VoiceEngineStore: ObservableObject {
     func reloadModels() async {
         do {
             models = try await Task.detached(priority: .userInitiated) { try VoiceGardenRuntime.models() }.value
-                .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+                .sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
+            if VoiceGardenStorage.updateRegistrationNames(using: models) { refreshSystemVoices() }
         } catch { modelStatus = error.localizedDescription }
     }
 
     func install(_ model: LocalModel) async {
+        await install(model, forSystemSpeech: false, voiceID: nil)
+    }
+
+    func installVoice(_ model: LocalModel, voiceID: String? = nil) async {
+        guard !model.requiresReference else { return }
+        await install(model, forSystemSpeech: true, voiceID: voiceID)
+    }
+
+    private func install(_ model: LocalModel, forSystemSpeech: Bool, voiceID: String?) async {
         guard modelOperation == nil else { return }
         let signal = InstallCancellation()
         modelOperation = model.id
-        cancellation = signal
-        modelStatus = "Installing \(model.name)…"
+        modelStatus = "Installing \(model.displayName)…"
         defer { modelOperation = nil; modelProgress = nil; cancellation = nil }
         do {
-            try await Task.detached(priority: .userInitiated) {
-                try VoiceGardenRuntime.install(model, progress: { fraction, stage in
-                    Task { @MainActor in
-                        guard self.cancellation === signal else { return }
-                        self.modelProgress = fraction
-                        self.modelStatus = "\(model.name) · \(stage.capitalized)"
-                    }
-                }, cancelled: { signal.isCancelled })
-            }.value
-            cancellation = nil
-            modelStatus = "Installed \(model.name)."
+            if !model.installed || model.updateAvailable || model.availability != "ready" {
+                cancellation = signal
+                try await Task.detached(priority: .userInitiated) {
+                    try VoiceGardenRuntime.install(model, progress: { fraction, stage in
+                        Task { @MainActor in
+                            guard self.cancellation === signal else { return }
+                            self.modelProgress = fraction
+                            self.modelStatus = "\(model.displayName) · \(stage.capitalized)"
+                        }
+                    }, cancelled: { signal.isCancelled })
+                }.value
+                cancellation = nil
+            }
+            await reloadModels()
+            if forSystemSpeech {
+                guard let installed = models.first(where: { $0.id == model.id && $0.engine == model.engine }),
+                      installed.installed, installed.availability == "ready" else {
+                    throw VoiceGardenError("\(model.displayName) is downloaded and still needs assets for system speech.")
+                }
+                let voices = try await Task.detached(priority: .userInitiated) {
+                    try VoiceGardenRuntime.installedVoices(for: installed)
+                }.value
+                guard enabled.contains(model.engine) else {
+                    throw VoiceGardenError("Enable the engine to add \(model.displayName) to System Voices.")
+                }
+                let selectedID = voiceID ?? model.defaultVoiceID
+                guard let voice = voices.first(where: { $0.voice == selectedID }) else {
+                    throw VoiceGardenError("The installed model did not provide the selected voice.")
+                }
+                VoiceGardenStorage.register(voice)
+                refreshSystemVoices()
+                modelStatus = "Registered \(voice.name). Check System Voices for macOS availability."
+            } else {
+                modelStatus = "Installed \(model.displayName)."
+            }
         } catch {
             cancellation = nil
+            await reloadModels()
             modelStatus = signal.isCancelled ? "Download cancelled. Install again to resume." : error.localizedDescription
         }
-        await reloadModels()
         await loadVoices(model.engine, reload: true)
     }
 
@@ -154,7 +204,7 @@ final class VoiceEngineStore: ObservableObject {
             try await Task.detached(priority: .userInitiated) { try VoiceGardenRuntime.uninstall(model) }.value
             VoiceGardenStorage.unregister(model: model)
             refreshSystemVoices()
-            modelStatus = "Removed \(model.name)."
+            modelStatus = "Removed \(model.displayName)."
         } catch { modelStatus = error.localizedDescription }
         await reloadModels()
         await loadVoices(model.engine, reload: true)
@@ -169,12 +219,51 @@ final class VoiceEngineStore: ObservableObject {
 
     func isRegistered(_ voice: Voice) -> Bool { registrations.contains { $0.voice.id == voice.id } }
 
+    func registration(for model: LocalModel, voiceID: String? = nil) -> VoiceGardenStorage.Registration? {
+        registrations.first {
+            $0.voice.engine == model.engine && $0.voice.model == model.id && $0.voice.cloneID == nil
+                && (voiceID == nil || $0.voice.voice == voiceID)
+        }
+    }
+
     func refreshClones() { clones = VoiceGardenStorage.clones }
 
     func refreshSystemVoices() {
         registrations = VoiceGardenStorage.registrations
         refreshClones()
-        AVSpeechSynthesisProviderVoice.updateSpeechVoices()
+        systemRefresh?.cancel()
+        let active = registrations.filter { enabled.contains($0.voice.engine) }
+        guard active != lastAdvertisedRegistrations else { return }
+        systemRefresh = Task {
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled else { return }
+            lastAdvertisedRegistrations = active
+            await Task.detached { AVSpeechSynthesisProviderVoice.updateSpeechVoices() }.value
+        }
+    }
+
+    func checkSystemVoices() {
+        guard !registrations.isEmpty, !systemQueryInFlight else { return }
+        systemQueryInFlight = true
+        checkingSystemVoices = true
+        let timeout = Task {
+            try? await Task.sleep(for: .seconds(10))
+            if !Task.isCancelled { checkingSystemVoices = false }
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let identifiers = Set(AVSpeechSynthesisVoice.speechVoices().map(\.identifier))
+            Task { @MainActor in
+                timeout.cancel()
+                self.systemVoiceIdentifiers = identifiers
+                self.checkingSystemVoices = false
+                self.systemQueryInFlight = false
+            }
+        }
+    }
+
+    func isAvailableInMacOS(_ registration: VoiceGardenStorage.Registration) -> Bool {
+        systemVoiceIdentifiers.contains(registration.systemIdentifier)
+            || systemVoiceIdentifiers.contains(registration.qualifiedSystemIdentifier)
     }
 }
 

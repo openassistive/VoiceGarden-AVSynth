@@ -73,6 +73,11 @@ public struct Voice: Codable, Identifiable, Hashable, Sendable {
         ["sherpaonnx", "qwen3-local", "omnivoice-local", "pocket"].contains(engine)
     }
 
+    public func renamed(to name: String) -> Voice {
+        Voice(engine: engine, model: model, voice: voice, name: name,
+              languages: languages, gender: gender, cloneID: cloneID)
+    }
+
     public var languageTags: [String] {
         let tags = languages.map { $0.replacingOccurrences(of: "_", with: "-") }.filter {
             !$0.isEmpty && $0 != "und" && $0.range(of: #"^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$"#,
@@ -88,10 +93,24 @@ public struct LocalModel: Decodable, Identifiable, Sendable {
         public let name: String
     }
 
+    public struct Choice: Decodable, Identifiable, Sendable {
+        public let id: String
+        public let name: String
+    }
+
+    fileprivate struct Details: Decodable, Sendable {
+        var developer: String?
+        var quantization: String?
+        var voiceNames: [String: String]?
+        var choices: [Choice]?
+    }
+
     public let engine: String
     public let id: String
     public let name: String
     public let modelType: String
+    public let quality: String
+    public let numSpeakers: Int
     public let languages: [Language]
     public let filesizeMb: Double
     public let license: String
@@ -100,10 +119,52 @@ public struct LocalModel: Decodable, Identifiable, Sendable {
     public let availability: String
     public let missing: [String]?
     public let reason: String?
+    fileprivate var details: Details?
+    fileprivate var distinguishingSuffix: String?
+
+    public var displayName: String {
+        let title = name == name.lowercased() ? name.prefix(1).uppercased() + name.dropFirst() : name
+        let qualityLabel = ["x_low": "Extra Low", "low": "Low", "medium": "Medium", "high": "High"][quality]
+        let precision = details?.quantization?.uppercased()
+        let variants = [qualityLabel, precision].compactMap { $0 }
+            .filter { !$0.isEmpty && !title.localizedCaseInsensitiveContains($0) }
+        let variantTitle = variants.isEmpty ? title : "\(title) (\(variants.joined(separator: ", ")))"
+        return distinguishingSuffix.map { "\(variantTitle) · \($0)" } ?? variantTitle
+    }
+
+    public var requiresReference: Bool {
+        engine == "sherpaonnx" && ["pocket", "zipvoice"].contains(modelType)
+    }
+
+    public var defaultVoiceID: String { engine == "sherpaonnx" ? "0" : "default" }
+
+    public var choices: [Choice] {
+        if let choices = details?.choices { return choices }
+        guard engine == "sherpaonnx", numSpeakers > 1 else { return [] }
+        let names = details?.voiceNames ?? [:]
+        let speakers = (0..<numSpeakers).map { index in
+            Choice(id: String(index), name: names[String(index)] ?? "Speaker \(index + 1)")
+        }
+        let counts = Dictionary(grouping: speakers, by: { $0.name.lowercased() }).mapValues(\.count)
+        let uniqueSpeakers = speakers.map { speaker in
+            counts[speaker.name.lowercased()] == 1 ? speaker :
+                Choice(id: speaker.id, name: "\(speaker.name) (\(speaker.id))")
+        }
+        guard modelType == "supertonic" else { return uniqueSpeakers }
+        return languages.flatMap { language in
+            uniqueSpeakers.map { Choice(id: "\($0.id):\(language.code)", name: "\($0.name) (\(language.name))") }
+        }
+    }
+
+    public func namedVoice(_ voice: Voice) -> Voice {
+        if let choice = choices.first(where: { $0.id == voice.voice }) {
+            return voice.renamed(to: "\(choice.name) · \(displayName)")
+        }
+        return voice.renamed(to: displayName)
+    }
 
     public var supportsReferenceCloning: Bool {
-        (engine == "sherpaonnx" && ["pocket", "zipvoice"].contains(modelType))
-            || ["qwen3-local", "omnivoice-local"].contains(engine)
+        requiresReference || ["qwen3-local", "omnivoice-local"].contains(engine)
     }
 
     public var canInstall: Bool {
@@ -133,6 +194,22 @@ public enum VoiceGardenRuntime {
         if let qwen: LocalModel = try nativeJSON(vg_qwen_model(), decoder: decoder) {
             models.append(qwen)
         }
+        let details: [String: LocalModel.Details] = try nativeJSON(vg_model_details()) ?? [:]
+        for index in models.indices { models[index].details = details[models[index].id] }
+        let names = Dictionary(grouping: models.indices, by: { models[$0].displayName.lowercased() })
+        for duplicate in names.values where duplicate.count > 1 {
+            for index in duplicate {
+                let model = models[index]
+                let languages = model.languages.map(\.code).joined(separator: ", ")
+                let developer = model.details?.developer?.capitalized
+                models[index].distinguishingSuffix = [developer, languages.isEmpty ? nil : languages]
+                    .compactMap { $0 }.joined(separator: " ")
+            }
+            let qualified = Dictionary(grouping: duplicate, by: { models[$0].displayName.lowercased() })
+            for collision in qualified.values where collision.count > 1 {
+                for index in collision { models[index].distinguishingSuffix = models[index].id }
+            }
+        }
         return models
     }
 
@@ -151,6 +228,20 @@ public enum VoiceGardenRuntime {
             Voice(engine: $0.engine, model: $0.model, voice: $0.voice, name: $0.name,
                   languages: $0.languages.map(\.bcp47))
         }
+    }
+
+    public static func installedVoices(for model: LocalModel) throws -> [Voice] {
+        let voices: [Voice]
+        if model.engine == "qwen3-local" {
+            let runtime = try VoiceGardenEngine(engine: model.engine, settings: ["modelId": model.id])
+            voices = try runtime.voices(engine: model.engine).map {
+                Voice(engine: $0.engine, model: model.id, voice: $0.voice, name: $0.name,
+                      languages: $0.languages, gender: $0.gender)
+            }
+        } else {
+            voices = try installedVoices().filter { $0.engine == model.engine && $0.model == model.id }
+        }
+        return voices.map(model.namedVoice)
     }
 
     public enum CredentialCheck: Sendable {
@@ -256,6 +347,48 @@ public struct SynthesisOptions: Sendable {
         self.rate = rate
         self.pitch = pitch
         self.volume = volume
+    }
+}
+
+public struct ProviderSpeechRun: Decodable, Sendable {
+    private struct Span: Decodable, Sendable {
+        let start: Int
+        let end: Int
+        var range: NSRange { NSRange(location: start, length: end - start) }
+    }
+
+    private struct Word: Decodable, Sendable {
+        let spoken: Span
+        let source: Span
+    }
+
+    public let text: String
+    public let pauseAfterMs: UInt32
+    private let rate: Float
+    private let pitch: Float
+    private let volume: Float
+    private let words: [Word]
+
+    public var options: SynthesisOptions { .init(rate: rate, pitch: pitch, volume: volume) }
+
+    public static func parse(_ request: String) throws -> [ProviderSpeechRun] {
+        try VoiceGardenRuntime.nativeJSON(vg_provider_speech_plan(request)) ?? []
+    }
+
+    public func requestMarkers(_ markers: [SpeechAudio.Marker]) -> [SpeechAudio.Marker] {
+        var wordIndex = 0
+        var previous: NSRange?
+        return markers.compactMap { marker in
+            while wordIndex < words.count && words[wordIndex].spoken.end <= marker.range.location {
+                wordIndex += 1
+            }
+            guard wordIndex < words.count,
+                  words[wordIndex].spoken.start < NSMaxRange(marker.range) else { return nil }
+            let source = words[wordIndex].source.range
+            guard source != previous else { return nil }
+            previous = source
+            return .init(range: source, start: marker.start)
+        }
     }
 }
 

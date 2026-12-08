@@ -1,7 +1,7 @@
 import XCTest
 import AVFAudio
 import CoreAudioKit
-import VoiceGardenBridge
+@testable import VoiceGardenBridge
 @testable import VoiceGardenAudioUnit
 
 final class AudioUnitTests: XCTestCase {
@@ -9,9 +9,11 @@ final class AudioUnitTests: XCTestCase {
         func fourCC(_ value: String) -> UInt32 {
             value.utf8.reduce(0) { ($0 << 8) | UInt32($1) }
         }
-        return try VoiceGardenAudioUnit(componentDescription: .init(
+        let factory = VoiceGardenAudioUnitFactory()
+        let audioUnit = try factory.createAudioUnit(with: .init(
             componentType: fourCC("ausp"), componentSubType: fourCC("vgdn"),
             componentManufacturer: fourCC("Vgdn"), componentFlags: 0, componentFlagsMask: 0))
+        return try XCTUnwrap(audioUnit as? VoiceGardenAudioUnit)
     }
 
     func testUnknownVoiceCompletesWithSilence() throws {
@@ -29,6 +31,27 @@ final class AudioUnitTests: XCTestCase {
         XCTAssertTrue(result.samples.allSatisfy { $0 == 0 })
     }
 
+    func testProviderSSMLUsesSpokenTextAndMapsMarkersBackToTheRequest() throws {
+        let request = #"<speak><prosody rate="125%">💡 Caf&#233; &amp; tea.</prosody><break time="100ms"/><sub alias="artificial intelligence">AI</sub></speak>"#
+        let plan = try ProviderSpeechRun.parse(request)
+        XCTAssertEqual(plan.map(\.text), ["💡 Café & tea.", "artificial intelligence"])
+        XCTAssertEqual(plan.map(\.pauseAfterMs), [100, 0])
+        XCTAssertEqual(plan.map(\.options.rate), [1.25, 1])
+        let originalWords = try XCTUnwrap(plan.first)
+        let substitutedWords = try XCTUnwrap(plan.dropFirst().first)
+
+        let cafe = (originalWords.text as NSString).range(of: "Café")
+        let cafeMarkers = originalWords.requestMarkers([.init(range: cafe, start: 0)])
+        XCTAssertEqual(cafeMarkers.map { (request as NSString).substring(with: $0.range) }, ["Caf&#233;"])
+
+        let alias = substitutedWords.text as NSString
+        let aliasMarkers = substitutedWords.requestMarkers([
+            .init(range: alias.range(of: "artificial"), start: 0),
+            .init(range: alias.range(of: "intelligence"), start: 0.5)
+        ])
+        XCTAssertEqual(aliasMarkers.map { (request as NSString).substring(with: $0.range) }, ["AI"])
+    }
+
     func testRegisteredSherpaRendersAndReportsByteOffsets() throws {
         let environment = ProcessInfo.processInfo.environment
         guard let model = environment["VOICEGARDEN_TEST_MODEL"], environment["VOICEGARDEN_DATA_DIR"] != nil else {
@@ -38,9 +61,10 @@ final class AudioUnitTests: XCTestCase {
         if !entry.installed {
             try VoiceGardenRuntime.install(entry, progress: { _, _ in }, cancelled: { false })
         }
-        let stock = try XCTUnwrap(VoiceGardenRuntime.installedVoices().first { $0.model == model })
+        let stock = try XCTUnwrap(VoiceGardenRuntime.installedVoices(for: entry).first)
+        XCTAssertTrue(stock.name.contains(entry.displayName))
         let voice = Voice(engine: stock.engine, model: stock.model, voice: stock.voice,
-                          name: "VoiceGarden Test", languages: stock.languages, cloneID: UUID())
+                          name: stock.name, languages: stock.languages, cloneID: UUID())
         // Register a unique alias without disturbing an existing default voice.
         let clone = SavedClone(id: try XCTUnwrap(voice.cloneID), engine: voice.engine,
                                name: voice.name, language: voice.languageTags[0])
@@ -49,11 +73,17 @@ final class AudioUnitTests: XCTestCase {
         defer { VoiceGardenStorage.removeClone(clone); VoiceGardenStorage.unregister(voice: voice) }
         let unit = try makeUnit()
         let registered = try XCTUnwrap(unit.speechVoices.first { $0.identifier == VoiceGardenStorage.voicePrefix + voice.id })
+        XCTAssertEqual(registered.name, "VoiceGarden \(stock.name)")
         var markers: [AVSpeechSynthesisMarker] = []
         unit.speechSynthesisOutputMetadataBlock = { received, _ in markers = received }
-        unit.synthesizeSpeechRequest(.init(ssmlRepresentation: "<speak>Hello, this is a live test.</speak>", voice: registered))
-        XCTAssertFalse(markers.isEmpty)
+        let request = #"<speak><prosody rate="100%">Hello, this is</prosody><break time="100ms"/><prosody rate="85%">a live test.</prosody></speak>"#
+        unit.synthesizeSpeechRequest(.init(ssmlRepresentation: request, voice: registered))
+        let spokenWords = markers.map {
+            (request as NSString).substring(with: $0.textRange).trimmingCharacters(in: .punctuationCharacters)
+        }
+        XCTAssertEqual(spokenWords, ["Hello", "this", "is", "a", "live", "test"])
         XCTAssertTrue(markers.allSatisfy { $0.byteSampleOffset.isMultiple(of: 4) && $0.textRange.length > 0 })
+        XCTAssertEqual(markers.map(\.byteSampleOffset), markers.map(\.byteSampleOffset).sorted())
         var peak: Float = 0
         var complete = false
         for _ in 0..<128 {

@@ -1,21 +1,43 @@
+import AppKit
 import SwiftUI
 import VoiceGardenBridge
 
 struct VoiceCatalogView: View {
     @EnvironmentObject private var store: VoiceEngineStore
+    @Binding var engineFilter: String
     @State private var search = ""
     @State private var installedOnly = false
-    @State private var section = "Models"
+    @State private var section = "Offline"
     @State private var service = ""
     @State private var removal: LocalModel?
+    @State private var pack: LocalModel?
+
+    private var offlineEngines: [EngineSetup] {
+        store.engines.filter { engine in
+            store.enabled.contains(engine.id)
+                && store.models.contains { $0.engine == engine.id && !$0.requiresReference }
+        }
+    }
 
     private var visibleModels: [LocalModel] {
-        store.models.filter { model in
-            store.enabled.contains(model.engine)
+        let query = searchTokens(search)
+        return store.models.filter { model in
+            store.enabled.contains(model.engine) && !model.requiresReference
+                && (engineFilter.isEmpty || model.engine == engineFilter)
                 && (!installedOnly || model.installed)
-                && (search.isEmpty || ([model.name, model.id] + model.languages.map(\.name))
-                    .contains { $0.localizedCaseInsensitiveContains(search) })
+                && (query.isEmpty || matches(query, model: model))
         }
+    }
+
+    private func matches(_ query: [String], model: LocalModel) -> Bool {
+        let fields = [model.displayName, model.id] + model.languages.map(\.name) + model.choices.map(\.name)
+        let words = fields.flatMap(searchTokens)
+        return query.allSatisfy { prefix in words.contains { $0.hasPrefix(prefix) } }
+    }
+
+    private func searchTokens(_ text: String) -> [String] {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+            .split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
     }
 
     private var onlineEngines: [EngineSetup] {
@@ -25,7 +47,7 @@ struct VoiceCatalogView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Picker("Catalog", selection: $section) {
-                Text("Models").tag("Models")
+                Text("Offline Voices").tag("Offline")
                 Text("Online Voices").tag("Online")
                 Text("System Voices").tag("System")
             }
@@ -34,30 +56,55 @@ struct VoiceCatalogView: View {
             switch section {
             case "Online": onlineVoices
             case "System": systemVoices
-            default: modelCatalog
+            default: offlineVoices
             }
 
             if !store.modelStatus.isEmpty { Text(store.modelStatus).font(.caption).foregroundStyle(.secondary) }
         }
         .padding()
-        .confirmationDialog("Remove \(removal?.name ?? "model")?", isPresented: Binding(
+        .onChange(of: engineFilter, initial: true) {
+            if let engine = store.engine(engineFilter), engine.capabilities.requiresInternet {
+                service = engine.id
+                section = "Online"
+                engineFilter = ""
+            } else if !engineFilter.isEmpty {
+                section = "Offline"
+            }
+        }
+        .onChange(of: store.enabled) {
+            if !store.enabled.contains(engineFilter) { engineFilter = "" }
+            if !onlineEngines.contains(where: { $0.id == service }) { service = "" }
+        }
+        .sheet(item: $pack) { model in
+            let matchedSpeaker = !search.isEmpty && !model.displayName.localizedCaseInsensitiveContains(search)
+                && model.choices.contains { $0.name.localizedCaseInsensitiveContains(search) }
+            VoicePackPicker(model: model, search: matchedSpeaker ? search : "") { choice in
+                pack = nil
+                Task { await store.installVoice(model, voiceID: choice.id) }
+            }
+        }
+        .confirmationDialog("Remove \(removal?.displayName ?? "voice download")?", isPresented: Binding(
             get: { removal != nil }, set: { if !$0 { removal = nil } }
         ), titleVisibility: .visible) {
-            Button("Remove model", role: .destructive) {
+            Button("Remove download", role: .destructive) {
                 guard let model = removal else { return }
                 removal = nil
                 Task { await store.uninstall(model) }
             }
         } message: {
-            Text("This removes the downloaded files and unregisters voices that use the model.")
+            Text("This removes the downloaded files and removes voices that use them from macOS.")
         }
     }
 
-    private var modelCatalog: some View {
+    private var offlineVoices: some View {
         VStack(alignment: .leading) {
             HStack {
-                TextField("Search models by name or language", text: $search)
-                Toggle("Installed only", isOn: $installedOnly)
+                TextField("Search voices by name or language", text: $search)
+                Picker("Engine", selection: $engineFilter) {
+                    Text("All enabled engines").tag("")
+                    ForEach(offlineEngines) { Text($0.name).tag($0.id) }
+                }
+                Toggle("Downloaded only", isOn: $installedOnly)
                 Button("Refresh", systemImage: "arrow.clockwise") { Task { await store.reloadModels() } }
                     .labelStyle(.iconOnly)
                     .disabled(store.modelOperation != nil)
@@ -65,28 +112,57 @@ struct VoiceCatalogView: View {
             List(visibleModels) { model in
                 HStack {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(model.name).font(.headline)
-                        Text(([store.engine(model.engine)?.name ?? model.engine,
-                               model.languages.map(\.name).joined(separator: ", "),
-                               model.filesizeMb > 0 ? "\(Int(model.filesizeMb.rounded())) MB" : "",
-                               model.license].filter { !$0.isEmpty }).joined(separator: " · "))
-                            .font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                        if model.installed && model.availability != "ready" {
+                        Text(model.displayName).font(.headline)
+                        Text(modelSummary(model)).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                        if !model.canInstall || (model.installed && model.availability != "ready") {
                             Text(modelStatus(model)).font(.caption).foregroundStyle(.secondary)
                         }
                     }
                     Spacer()
-                    ModelInstallControl(model: model)
-                    if model.installed {
-                        Button("Remove") { removal = model }.disabled(store.modelOperation != nil)
-                    } else if !model.canInstall {
-                        Text(modelStatus(model)).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                    }
+                    voiceControls(model)
                 }
             }
-            if visibleModels.isEmpty {
-                Text(installedOnly ? "No installed models match this filter." : "Enable an offline engine in Voice Engines to browse its models.")
-                    .foregroundStyle(.secondary)
+            .overlay {
+                if visibleModels.isEmpty {
+                    ContentUnavailableView(
+                        offlineEngines.isEmpty ? "Enable an offline engine in Voice Engines" : "No matching voices",
+                        systemImage: "waveform")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func voiceControls(_ model: LocalModel) -> some View {
+        if store.modelOperation == model.id {
+            ModelInstallControl(model: model)
+        } else {
+            if model.canInstall {
+                if model.engine == "qwen3-local" || model.choices.isEmpty {
+                    if store.registration(for: model, voiceID: model.defaultVoiceID) != nil,
+                       !model.updateAvailable, model.availability == "ready" {
+                        Label("Added", systemImage: "checkmark.circle").foregroundStyle(.secondary)
+                    } else {
+                        Button(model.updateAvailable ? "Update" : "Install") {
+                            Task { await store.installVoice(model) }
+                        }
+                        .disabled(store.modelOperation != nil)
+                    }
+                }
+                if !model.choices.isEmpty {
+                    Button(model.engine == "qwen3-local" ? "Choose Language…" : "Choose Voice…") { pack = model }
+                        .disabled(store.modelOperation != nil)
+                }
+            }
+            if model.installed {
+                Menu {
+                    Button("Remove Download", role: .destructive) { removal = model }
+                } label: {
+                    Label("Manage download", systemImage: "ellipsis.circle").labelStyle(.iconOnly)
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .disabled(store.modelOperation != nil)
             }
         }
     }
@@ -104,9 +180,6 @@ struct VoiceCatalogView: View {
             .task(id: service) {
                 if !service.isEmpty { await store.loadVoices(service) }
             }
-            .onChange(of: store.enabled) {
-                if !onlineEngines.contains(where: { $0.id == service }) { service = "" }
-            }
             if store.loadingVoices.contains(service) {
                 ProgressView("Loading voices…")
             } else if let error = store.errors[service] {
@@ -119,25 +192,60 @@ struct VoiceCatalogView: View {
     }
 
     private var systemVoices: some View {
-        List(store.registrations) { registration in
+        VStack(alignment: .leading) {
             HStack {
-                VStack(alignment: .leading) {
-                    Text(registration.voice.name)
-                    if !store.enabled.contains(registration.voice.engine) {
-                        Text("Engine disabled").font(.caption).foregroundStyle(.secondary)
+                Text("Select a VoiceGarden voice in Accessibility → Read & Speak.")
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("Open Accessibility Settings") {
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.Accessibility-Settings.extension") {
+                        NSWorkspace.shared.open(url)
                     }
                 }
-                Spacer()
-                Text(registration.voice.languageTags.joined(separator: ", ")).foregroundStyle(.secondary)
-                Button("Unregister") { store.toggleRegistration(registration.voice) }
+                Button("Check macOS Voices", systemImage: "arrow.clockwise") { store.checkSystemVoices() }
+                    .labelStyle(.iconOnly)
+                    .disabled(store.checkingSystemVoices || store.registrations.isEmpty)
+            }
+            List(store.registrations) { registration in
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(registration.systemName)
+                        Text(systemStatus(registration)).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Text(store.engine(registration.voice.engine)?.name ?? registration.voice.engine)
+                        .foregroundStyle(.secondary)
+                    Text(registration.voice.languageTags.joined(separator: ", ")).foregroundStyle(.secondary)
+                    Button("Remove") { store.toggleRegistration(registration.voice) }
+                }
+            }
+            .overlay {
+                if store.registrations.isEmpty {
+                    ContentUnavailableView("No VoiceGarden system voices", systemImage: "waveform",
+                        description: Text("Install an offline voice to add it here."))
+                }
             }
         }
-        .overlay {
-            if store.registrations.isEmpty {
-                ContentUnavailableView("No registered voices", systemImage: "waveform",
-                    description: Text("Register an offline voice from Playground."))
-            }
-        }
+        .onAppear { store.checkSystemVoices() }
+    }
+
+    private func systemStatus(_ registration: VoiceGardenStorage.Registration) -> String {
+        if !store.enabled.contains(registration.voice.engine) { return "Engine disabled" }
+        if store.isAvailableInMacOS(registration) { return "Available in macOS" }
+        if store.checkingSystemVoices { return "Checking macOS…" }
+        return "Registered with VoiceGarden · Awaiting macOS discovery"
+    }
+
+    private func modelSummary(_ model: LocalModel) -> String {
+        let languages = model.languages
+        let language = languages.count > 4 ? "\(languages.count) languages" : languages.map { entry in
+            if !entry.code.contains("-") { return entry.name }
+            return Locale.current.localizedString(forIdentifier: entry.code) ?? entry.name
+        }.joined(separator: ", ")
+        let size = model.filesizeMb > 0
+            ? ByteCountFormatter.string(fromByteCount: Int64(model.filesizeMb * 1_000_000), countStyle: .file) : ""
+        return [store.engine(model.engine)?.name ?? model.engine, language, size, model.license]
+            .filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     private func modelStatus(_ model: LocalModel) -> String {
@@ -145,7 +253,42 @@ struct VoiceCatalogView: View {
         if let missing = model.missing { return "Requires \(missing.joined(separator: ", "))" }
         return model.availability.replacingOccurrences(of: "_", with: " ").capitalized
     }
+}
 
+private struct VoicePackPicker: View {
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var store: VoiceEngineStore
+    let model: LocalModel
+    @State var search: String
+    let install: (LocalModel.Choice) -> Void
+
+    private var choices: [LocalModel.Choice] {
+        let all = model.choices
+        guard !search.isEmpty else { return all }
+        return all.filter { $0.name.localizedCaseInsensitiveContains(search) }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            Text(model.displayName).font(.headline)
+            TextField("Search this voice pack", text: $search)
+            List(choices) { choice in
+                HStack {
+                    Text(choice.name)
+                    Spacer()
+                    if store.registration(for: model, voiceID: choice.id) != nil, !model.updateAvailable {
+                        Label("Added", systemImage: "checkmark.circle").foregroundStyle(.secondary)
+                    } else {
+                        Button(model.updateAvailable ? "Update and Install" : "Install") { install(choice) }
+                            .disabled(store.modelOperation != nil)
+                    }
+                }
+            }
+            Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+        }
+        .padding()
+        .frame(width: 430, height: 400)
+    }
 }
 
 struct ModelInstallControl: View {
@@ -156,7 +299,7 @@ struct ModelInstallControl: View {
         if store.modelOperation == model.id {
             if let progress = store.modelProgress {
                 ProgressView(value: progress).frame(width: 90)
-                    .accessibilityLabel("Installing \(model.name)")
+                    .accessibilityLabel("Installing \(model.displayName)")
             } else { ProgressView().controlSize(.small) }
             if store.canCancelInstall { Button("Cancel") { store.cancelInstall() } }
         } else if model.updateAvailable || (!model.installed && model.canInstall) {

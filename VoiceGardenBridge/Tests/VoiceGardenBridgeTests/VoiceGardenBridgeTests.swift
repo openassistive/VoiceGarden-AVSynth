@@ -17,6 +17,7 @@ final class VoiceGardenBridgeTests: XCTestCase {
 
     func testRegistryCarriesSherpaAndOmniVoiceModels() throws {
         let models = try VoiceGardenRuntime.models()
+        XCTAssertEqual(Set(models.map { $0.displayName.lowercased() }).count, models.count)
         XCTAssertGreaterThan(models.filter { $0.engine == "sherpaonnx" }.count, 100)
         XCTAssertTrue(models.contains { $0.engine == "sherpaonnx" && $0.id == "piper-de_DE-thorsten-medium" })
         XCTAssertTrue(models.contains { $0.engine == "omnivoice-local" && $0.supportsReferenceCloning })
@@ -32,6 +33,24 @@ final class VoiceGardenBridgeTests: XCTestCase {
         XCTAssertNotEqual(voice.id, other.id)
         XCTAssertEqual(voice.languageTags, ["en-GB"])
         XCTAssertTrue(voice.canRegister)
+    }
+
+    func testAlanVariantsUseRegistryQualityAndPrecisionWithoutChangingVoiceIdentity() throws {
+        let variants = try VoiceGardenRuntime.models().filter { $0.id.hasPrefix("piper-en_GB-alan-") }
+        XCTAssertEqual(Set(variants.map(\.displayName)), Set([
+            "Alan (Low, FP32)", "Alan (Low, FP16)", "Alan (Low, INT8)",
+            "Alan (Medium, FP32)", "Alan (Medium, FP16)", "Alan (Medium, INT8)"
+        ]))
+        for model in variants {
+            let raw = Voice(engine: model.engine, model: model.id, voice: "0",
+                            name: "Speaker 0", languages: ["en-GB"])
+            let named = model.namedVoice(raw)
+            XCTAssertEqual(named.id, raw.id)
+            XCTAssertEqual(named.languageTags, ["en-GB"])
+            let registered = VoiceGardenStorage.Registration(id: "legacy-alan", voice: named)
+            XCTAssertEqual(registered.systemName, "VoiceGarden \(model.displayName)")
+            XCTAssertTrue(registered.matchesSystemIdentifier(registered.qualifiedSystemIdentifier))
+        }
     }
 
     func testCloningLanguageFollowsTheMacWithinEngineCapabilities() throws {

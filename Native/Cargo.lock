@@ -2603,6 +2603,7 @@ name = "voicegarden_native"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "floravox-ssml",
  "ort-sys",
  "reqwest",
  "rust-tts-wrapper",
