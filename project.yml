@@ -7,7 +7,11 @@ options:
   developmentTeam: TRKU383G7Z
 
 settings:
-  ARCHS: arm64
+  base:
+    ARCHS: arm64
+  configs:
+    Release:
+      ENABLE_HARDENED_RUNTIME: YES
 
 packages:
   VoiceGardenBridge:
