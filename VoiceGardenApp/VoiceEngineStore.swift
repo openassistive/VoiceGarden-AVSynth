@@ -149,7 +149,7 @@ final class VoiceEngineStore: ObservableObject {
         modelStatus = "Installing \(model.displayName)…"
         defer { modelOperation = nil; modelProgress = nil; cancellation = nil }
         do {
-            if !model.installed || model.updateAvailable || model.availability != "ready" {
+            if !model.installed || model.updateAvailable || !model.isReadyForSpeech {
                 cancellation = signal
                 try await Task.detached(priority: .userInitiated) {
                     try VoiceGardenRuntime.install(model, progress: { fraction, stage in
@@ -165,7 +165,7 @@ final class VoiceEngineStore: ObservableObject {
             await reloadModels()
             if forSystemSpeech {
                 guard let installed = models.first(where: { $0.id == model.id && $0.engine == model.engine }),
-                      installed.installed, installed.availability == "ready" else {
+                      installed.installed, installed.isReadyForSpeech else {
                     throw VoiceGardenError("\(model.displayName) is downloaded and still needs assets for system speech.")
                 }
                 let voices = try await Task.detached(priority: .userInitiated) {
@@ -219,6 +219,11 @@ final class VoiceEngineStore: ObservableObject {
 
     func isRegistered(_ voice: Voice) -> Bool { registrations.contains { $0.voice.id == voice.id } }
 
+    func setEnglishUSAlias(_ on: Bool, for registration: VoiceGardenStorage.Registration) {
+        VoiceGardenStorage.setEnglishUSAlias(on, for: registration.id)
+        refreshSystemVoices()
+    }
+
     func registration(for model: LocalModel, voiceID: String? = nil) -> VoiceGardenStorage.Registration? {
         registrations.first {
             $0.voice.engine == model.engine && $0.voice.model == model.id && $0.voice.cloneID == nil
@@ -262,8 +267,7 @@ final class VoiceEngineStore: ObservableObject {
     }
 
     func isAvailableInMacOS(_ registration: VoiceGardenStorage.Registration) -> Bool {
-        systemVoiceIdentifiers.contains(registration.systemIdentifier)
-            || systemVoiceIdentifiers.contains(registration.qualifiedSystemIdentifier)
+        systemVoiceIdentifiers.contains(where: registration.matchesSystemIdentifier)
     }
 }
 

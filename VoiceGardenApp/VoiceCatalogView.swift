@@ -114,7 +114,7 @@ struct VoiceCatalogView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(model.displayName).font(.headline)
                         Text(modelSummary(model)).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                        if !model.canInstall || (model.installed && model.availability != "ready") {
+                        if !model.canInstall || (model.installed && !model.isReadyForSpeech) {
                             Text(modelStatus(model)).font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -140,7 +140,7 @@ struct VoiceCatalogView: View {
             if model.canInstall {
                 if model.engine == "qwen3-local" || model.choices.isEmpty {
                     if store.registration(for: model, voiceID: model.defaultVoiceID) != nil,
-                       !model.updateAvailable, model.availability == "ready" {
+                       !model.updateAvailable, model.isReadyForSpeech {
                         Label("Added", systemImage: "checkmark.circle").foregroundStyle(.secondary)
                     } else {
                         Button(model.updateAvailable ? "Update" : "Install") {
@@ -211,6 +211,13 @@ struct VoiceCatalogView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(registration.systemName)
                         Text(systemStatus(registration)).font(.caption).foregroundStyle(.secondary)
+                        if registration.canAddEnglishUSAlias {
+                            Toggle("Add English (US) compatibility entry", isOn: Binding(
+                                get: { registration.hasEnglishUSAlias },
+                                set: { store.setEnglishUSAlias($0, for: registration) }
+                            ))
+                            .help("Show this voice under English (US) in macOS. It still speaks its original language.")
+                        }
                     }
                     Spacer()
                     Text(store.engine(registration.voice.engine)?.name ?? registration.voice.engine)

@@ -35,6 +35,13 @@ final class VoiceGardenBridgeTests: XCTestCase {
         XCTAssertTrue(voice.canRegister)
     }
 
+    func testVoiceLanguageTagsCanonicalizeMMSCodesAndPreserveTheOriginal() {
+        let languages = ["FRA_ca", "fr-CA", "epo", "ace", "UND"]
+        let voice = Voice(engine: "sherpaonnx", model: "mms", voice: "0", name: "MMS", languages: languages)
+        XCTAssertEqual(voice.languageTags, ["fr-CA", "eo", "ace"])
+        XCTAssertEqual(voice.languages, languages)
+    }
+
     func testAlanVariantsUseRegistryQualityAndPrecisionWithoutChangingVoiceIdentity() throws {
         let variants = try VoiceGardenRuntime.models().filter { $0.id.hasPrefix("piper-en_GB-alan-") }
         XCTAssertEqual(Set(variants.map(\.displayName)), Set([

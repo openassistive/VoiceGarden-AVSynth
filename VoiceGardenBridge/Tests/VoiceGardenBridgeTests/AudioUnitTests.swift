@@ -52,6 +52,34 @@ final class AudioUnitTests: XCTestCase {
         XCTAssertEqual(aliasMarkers.map { (request as NSString).substring(with: $0.range) }, ["AI"])
     }
 
+    func testEnglishUSAliasPreservesTheNativeRegistration() throws {
+        let voice = Voice(engine: "sherpaonnx", model: "mms_ace", voice: "0",
+                          name: "Acehnese test", languages: ["ace"], cloneID: UUID())
+        VoiceGardenStorage.register(voice)
+        defer { VoiceGardenStorage.unregister(voice: voice) }
+
+        let unit = try makeUnit()
+        let identifier = VoiceGardenStorage.voicePrefix + voice.id
+        let native = try XCTUnwrap(unit.speechVoices.first { $0.identifier == identifier })
+        XCTAssertEqual(native.primaryLanguages, ["ace"])
+        XCTAssertFalse(unit.speechVoices.contains { $0.identifier == identifier + ".compat-en-US" })
+
+        VoiceGardenStorage.setEnglishUSAlias(true, for: voice.id)
+        VoiceGardenStorage.register(voice.renamed(to: "Renamed test"))
+        let registration = try XCTUnwrap(VoiceGardenStorage.registrations.first { $0.id == voice.id })
+        let alias = try XCTUnwrap(unit.speechVoices.first { $0.identifier == registration.englishUSAliasIdentifier })
+        XCTAssertEqual(alias.name, "VoiceGarden Renamed test (en-US compatibility)")
+        XCTAssertEqual(alias.primaryLanguages, ["en-US"])
+        XCTAssertEqual(alias.supportedLanguages, ["en-US"])
+        XCTAssertTrue(registration.matchesSystemIdentifier(alias.identifier))
+        XCTAssertTrue(registration.matchesSystemIdentifier("org.voicegarden.mac.AudioUnit." + alias.identifier))
+        XCTAssertEqual(registration.voice.languages, ["ace"])
+
+        VoiceGardenStorage.setEnglishUSAlias(false, for: voice.id)
+        XCTAssertFalse(unit.speechVoices.contains { $0.identifier == alias.identifier })
+        XCTAssertTrue(unit.speechVoices.contains { $0.identifier == identifier })
+    }
+
     func testRegisteredSherpaRendersAndReportsByteOffsets() throws {
         let environment = ProcessInfo.processInfo.environment
         guard let model = environment["VOICEGARDEN_TEST_MODEL"], environment["VOICEGARDEN_DATA_DIR"] != nil else {
@@ -65,7 +93,7 @@ final class AudioUnitTests: XCTestCase {
         XCTAssertTrue(stock.name.contains(entry.displayName))
         let voice = Voice(engine: stock.engine, model: stock.model, voice: stock.voice,
                           name: stock.name, languages: stock.languages, cloneID: UUID())
-        // Register a unique alias without disturbing an existing default voice.
+        // Use a unique registration so the test leaves existing system voices alone.
         let clone = SavedClone(id: try XCTUnwrap(voice.cloneID), engine: voice.engine,
                                name: voice.name, language: voice.languageTags[0])
         VoiceGardenStorage.saveClone(clone)

@@ -73,14 +73,25 @@ public enum VoiceGardenStorage {
 
     public struct Registration: Codable, Equatable, Identifiable, Sendable {
         public let id: String
-        public let voice: Voice
+        public fileprivate(set) var voice: Voice
+        fileprivate var englishUSAlias: Bool? = nil
+
+        init(id: String, voice: Voice) {
+            self.id = id
+            self.voice = voice
+        }
 
         public var systemName: String { "VoiceGarden \(voice.name)" }
         public var systemIdentifier: String { VoiceGardenStorage.voicePrefix + id }
         public var qualifiedSystemIdentifier: String { VoiceGardenStorage.providerPrefix + systemIdentifier }
+        public var canAddEnglishUSAlias: Bool { voice.canRegister && voice.languageTags.first != "en-US" }
+        public var hasEnglishUSAlias: Bool { englishUSAlias == true && canAddEnglishUSAlias }
+        public var englishUSAliasIdentifier: String? { hasEnglishUSAlias ? systemIdentifier + ".compat-en-US" : nil }
 
         public func matchesSystemIdentifier(_ identifier: String) -> Bool {
-            identifier == systemIdentifier || identifier == qualifiedSystemIdentifier
+            if identifier == systemIdentifier || identifier == qualifiedSystemIdentifier { return true }
+            guard let alias = englishUSAliasIdentifier else { return false }
+            return identifier == alias || identifier == VoiceGardenStorage.providerPrefix + alias
         }
     }
 
@@ -91,7 +102,7 @@ public enum VoiceGardenStorage {
         var entries = registrations
         if let index = entries.firstIndex(where: { $0.voice.id == voice.id }) {
             guard entries[index].voice != voice else { return }
-            entries[index] = .init(id: entries[index].id, voice: voice)
+            entries[index].voice = voice
             write(entries, key: registrationsKey)
             return
         }
@@ -112,6 +123,15 @@ public enum VoiceGardenStorage {
         write(entries, key: registrationsKey)
     }
 
+    public static func setEnglishUSAlias(_ on: Bool, for registrationID: String) {
+        var entries = registrations
+        guard let index = entries.firstIndex(where: { $0.id == registrationID }),
+              !on || entries[index].canAddEnglishUSAlias,
+              entries[index].englishUSAlias != (on ? true : nil) else { return }
+        entries[index].englishUSAlias = on ? true : nil
+        write(entries, key: registrationsKey)
+    }
+
     public static func updateRegistrationNames(using models: [LocalModel]) -> Bool {
         let current = registrations
         var seen = Set<String>()
@@ -121,7 +141,9 @@ public enum VoiceGardenStorage {
                   let model = models.first(where: { $0.id == entry.voice.model && $0.engine == entry.voice.engine }) else {
                 return entry
             }
-            return Registration(id: entry.id, voice: model.namedVoice(entry.voice))
+            var renamed = entry
+            renamed.voice = model.namedVoice(entry.voice)
+            return renamed
         }
         guard updated.map(\.voice) != current.map(\.voice) else { return false }
         write(updated, key: registrationsKey)

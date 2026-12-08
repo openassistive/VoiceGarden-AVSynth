@@ -92,11 +92,17 @@ public final class VoiceGardenAudioUnit: AVSpeechSynthesisProviderAudioUnit {
         get {
             // XPC enumeration reads only stored registration metadata and switches.
             let enabled = VoiceGardenStorage.enabledEngines
-            return VoiceGardenStorage.registrations.compactMap { registration in
+            return VoiceGardenStorage.registrations.flatMap { registration -> [AVSpeechSynthesisProviderVoice] in
                 let voice = registration.voice
-                guard voice.canRegister, enabled.contains(voice.engine) else { return nil }
-                return AVSpeechSynthesisProviderVoice(name: registration.systemName, identifier: registration.systemIdentifier,
-                    primaryLanguages: Array(voice.languageTags.prefix(1)), supportedLanguages: voice.languageTags)
+                guard voice.canRegister, enabled.contains(voice.engine) else { return [] }
+                let languages = voice.languageTags
+                let primary = AVSpeechSynthesisProviderVoice(name: registration.systemName,
+                    identifier: registration.systemIdentifier,
+                    primaryLanguages: Array(languages.prefix(1)), supportedLanguages: languages)
+                guard let alias = registration.englishUSAliasIdentifier else { return [primary] }
+                let compatibility = AVSpeechSynthesisProviderVoice(name: registration.systemName + " (en-US compatibility)",
+                    identifier: alias, primaryLanguages: ["en-US"], supportedLanguages: ["en-US"])
+                return [primary, compatibility]
             }
         }
         set {}

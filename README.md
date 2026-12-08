@@ -25,6 +25,8 @@ Build and run the **VoiceGarden** scheme with a signing team that can use the ap
 
 To recover an existing Piper voice, install the corresponding variant in Voice Store. For a matching legacy Piper ID, registration reuses the previous macOS identifier.
 
+If macOS or an AAC app filters out a voice by language, open **Voice Store → System Voices** and turn on **Add English (US) compatibility entry** for that voice. The additional entry uses the same voice model and pronunciation.
+
 ## Checks
 
 ```sh

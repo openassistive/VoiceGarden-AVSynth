@@ -79,9 +79,15 @@ public struct Voice: Codable, Identifiable, Hashable, Sendable {
     }
 
     public var languageTags: [String] {
-        let tags = languages.map { $0.replacingOccurrences(of: "_", with: "-") }.filter {
-            !$0.isEmpty && $0 != "und" && $0.range(of: #"^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$"#,
-                                                    options: .regularExpression) != nil
+        var seen = Set<String>()
+        let tags = languages.compactMap { language -> String? in
+            let tag = language.trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: "_", with: "-")
+            guard tag.range(of: #"^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$"#, options: .regularExpression) != nil
+            else { return nil }
+            let canonical = Locale(identifier: tag).identifier(.bcp47)
+            guard canonical != "und", !canonical.hasPrefix("und-"), seen.insert(canonical).inserted else { return nil }
+            return canonical
         }
         return tags.isEmpty ? ["en-US"] : tags
     }
@@ -168,8 +174,14 @@ public struct LocalModel: Decodable, Identifiable, Sendable {
     }
 
     public var canInstall: Bool {
-        ["ready", "needs_download", "needs_bundle"].contains(availability)
+        isReadyForSpeech || ["needs_download", "needs_bundle"].contains(availability)
             || (modelType == "zipvoice" && missing == ["vocoder"])
+    }
+
+    public var isReadyForSpeech: Bool {
+        // The wrapper labels MMS as unverified even when the downloaded model passed its checksum.
+        availability == "ready" || (installed && engine == "sherpaonnx" && modelType == "mms"
+            && availability == "unverified")
     }
 }
 
