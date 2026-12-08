@@ -1,377 +1,424 @@
+import AVFoundation
 import Foundation
 import VoiceGardenBridgeC
 
-/// Swift wrapper around the Rust VoiceGarden TTS engine C ABI.
-public final class VoiceGardenEngine {
-    private var handle: OpaquePointer?
-
-    public init?(modelPath: String, configPath: String = "") {
-        guard let engineHandle = vg_tts_engine_open_onnx(modelPath, configPath) else {
-            return nil
-        }
-        self.handle = engineHandle
-    }
-
-    deinit {
-        if let handle = handle {
-            vg_tts_engine_free(handle)
-        }
-    }
-
-    /// Audio sample rate in Hz (e.g. 22050 or 24000).
-    public var sampleRate: Int {
-        guard let handle = handle else { return -1 }
-        return Int(vg_tts_engine_get_sample_rate(handle))
-    }
-
-    /// Context passed to FFI callbacks
-    private class CallbackBox {
-        let audioHandler: ([Float]) -> Void
-        let markerHandler: (VoiceGardenWordMarker) -> Void
-
-        init(
-            audioHandler: @escaping ([Float]) -> Void,
-            markerHandler: @escaping (VoiceGardenWordMarker) -> Void
-        ) {
-            self.audioHandler = audioHandler
-            self.markerHandler = markerHandler
-        }
-    }
-
-    /// Synthesize text or SSML into audio PCM float samples and word timing markers.
-    public func synthesize(
-        input: String,
-        isSSML: Bool = false,
-        options: VoiceGardenSynthesisOptions = VoiceGardenSynthesisOptions(rate: 1.0, pitch: 1.0, volume: 1.0),
-        audioHandler: @escaping ([Float]) -> Void,
-        markerHandler: @escaping (VoiceGardenWordMarker) -> Void
-    ) -> Int32 {
-        guard let handle = handle else { return -1 }
-
-        let box = CallbackBox(audioHandler: audioHandler, markerHandler: markerHandler)
-        let boxPointer = Unmanaged.passUnretained(box).toOpaque()
-
-        var opts = options
-
-        let audioCallback: vg_tts_audio_callback = { samples, count, userData in
-            guard let samples = samples, let userData = userData else { return }
-            let box = Unmanaged<CallbackBox>.fromOpaque(userData).takeUnretainedValue()
-            let buffer = Array(UnsafeBufferPointer(start: samples, count: count))
-            box.audioHandler(buffer)
-        }
-
-        let markerCallback: vg_tts_marker_callback = { marker, userData in
-            guard let marker = marker, let userData = userData else { return }
-            let box = Unmanaged<CallbackBox>.fromOpaque(userData).takeUnretainedValue()
-            box.markerHandler(marker.pointee)
-        }
-
-        return vg_tts_synthesize(
-            handle,
-            input,
-            isSSML ? 1 : 0,
-            &opts,
-            audioCallback,
-            markerCallback,
-            boxPointer
-        )
-    }
-
-    /// Validate credentials for a remote cloud engine (e.g. "elevenlabs", "azure", "openai").
-    public static func validateCredentials(provider: String, apiKey: String, extraParam: String = "") -> Result<Void, ValidationError> {
-        var errBuf = [CChar](repeating: 0, count: 256)
-        let status = vg_tts_validate_credentials(provider, apiKey, extraParam, &errBuf, errBuf.count)
-        if status == 0 {
-            return .success(())
-        } else {
-            let errMsg = String(cString: errBuf)
-            return .failure(ValidationError(message: errMsg.isEmpty ? "Invalid credentials for \(provider)" : errMsg))
-        }
-    }
-
-    private class VoiceListBox {
-        var voices: [VoiceInfo] = []
-    }
-
-    /// Dynamically list available voices for a cloud or local provider using live HTTP API query or C FFI.
-    public static func listVoices(provider: String, apiKey: String = "", extraParam: String = "") -> [VoiceInfo] {
-        let provLower = provider.lowercased()
-
-        // Dynamic Live Azure Speech Voices Query
-        if provLower == "azure", !apiKey.isEmpty {
-            let region = extraParam.isEmpty ? "eastus" : extraParam
-            let urlString = "https://\(region).tts.speech.microsoft.com/cognitiveservices/voices/list"
-            if let url = URL(string: urlString) {
-                var request = URLRequest(url: url)
-                request.httpMethod = "GET"
-                request.setValue(apiKey, forHTTPHeaderField: "Ocp-Apim-Subscription-Key")
-                request.setValue("VoiceGarden-macOS", forHTTPHeaderField: "User-Agent")
-
-                let semaphore = DispatchSemaphore(value: 0)
-                var fetchedVoices: [VoiceInfo] = []
-
-                let task = URLSession.shared.dataTask(with: request) { data, response, error in
-                    defer { semaphore.signal() }
-                    guard let data = data,
-                          let jsonArray = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
-                        return
-                    }
-
-                    for item in jsonArray {
-                        guard let shortName = item["ShortName"] as? String else { continue }
-                        let displayName = (item["DisplayName"] as? String) ?? (item["LocalName"] as? String) ?? shortName
-                        let locale = (item["Locale"] as? String) ?? "en-US"
-                        let gender = (item["Gender"] as? String) ?? "Neutral"
-
-                        fetchedVoices.append(VoiceInfo(
-                            id: shortName,
-                            name: "\(displayName) (\(shortName))",
-                            provider: "Azure Speech",
-                            language: locale,
-                            gender: gender
-                        ))
-                    }
-                }
-                task.resume()
-                _ = semaphore.wait(timeout: .now() + 4.0)
-
-                if !fetchedVoices.isEmpty {
-                    return fetchedVoices.sorted(by: { $0.name < $1.name })
-                }
-            }
-        }
-
-        // Dynamic Live ElevenLabs Voices Query
-        if provLower == "elevenlabs", !apiKey.isEmpty {
-            let urlString = "https://api.elevenlabs.io/v1/voices"
-            if let url = URL(string: urlString) {
-                var request = URLRequest(url: url)
-                request.httpMethod = "GET"
-                request.setValue(apiKey, forHTTPHeaderField: "xi-api-key")
-
-                let semaphore = DispatchSemaphore(value: 0)
-                var fetchedVoices: [VoiceInfo] = []
-
-                let task = URLSession.shared.dataTask(with: request) { data, response, error in
-                    defer { semaphore.signal() }
-                    guard let data = data,
-                          let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                          let voicesList = root["voices"] as? [[String: Any]] else {
-                        return
-                    }
-
-                    for item in voicesList {
-                        guard let voiceId = item["voice_id"] as? String,
-                              let name = item["name"] as? String else { continue }
-                        let labels = item["labels"] as? [String: Any]
-                        let gender = (labels?["gender"] as? String)?.capitalized ?? "Neutral"
-                        let lang = (labels?["accent"] as? String)?.capitalized ?? "en-US"
-
-                        fetchedVoices.append(VoiceInfo(
-                            id: voiceId,
-                            name: name,
-                            provider: "ElevenLabs",
-                            language: lang,
-                            gender: gender
-                        ))
-                    }
-                }
-                task.resume()
-                _ = semaphore.wait(timeout: .now() + 4.0)
-
-                if !fetchedVoices.isEmpty {
-                    return fetchedVoices.sorted(by: { $0.name < $1.name })
-                }
-            }
-        }
-
-        // Dynamic Live Google Cloud Voices Query
-        if provLower == "google", !apiKey.isEmpty {
-            let urlString = "https://texttospeech.googleapis.com/v1/voices?key=\(apiKey)"
-            if let url = URL(string: urlString) {
-                var request = URLRequest(url: url)
-                request.httpMethod = "GET"
-
-                let semaphore = DispatchSemaphore(value: 0)
-                var fetchedVoices: [VoiceInfo] = []
-
-                let task = URLSession.shared.dataTask(with: request) { data, response, error in
-                    defer { semaphore.signal() }
-                    guard let data = data,
-                          let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                          let voicesList = root["voices"] as? [[String: Any]] else {
-                        return
-                    }
-
-                    for item in voicesList {
-                        guard let name = item["name"] as? String else { continue }
-                        let langCodes = item["languageCodes"] as? [String]
-                        let lang = langCodes?.first ?? "en-US"
-                        let gender = (item["ssmlGender"] as? String)?.capitalized ?? "Neutral"
-
-                        fetchedVoices.append(VoiceInfo(
-                            id: name,
-                            name: name,
-                            provider: "Google Cloud",
-                            language: lang,
-                            gender: gender
-                        ))
-                    }
-                }
-                task.resume()
-                _ = semaphore.wait(timeout: .now() + 4.0)
-
-                if !fetchedVoices.isEmpty {
-                    return fetchedVoices.sorted(by: { $0.name < $1.name })
-                }
-            }
-        }
-
-        // Fallback to C FFI listVoices
-        let box = VoiceListBox()
-        let boxPointer = Unmanaged.passUnretained(box).toOpaque()
-
-        let cb: vg_tts_voice_info_callback = { infoPtr, userData in
-            guard let infoPtr = infoPtr, let userData = userData else { return }
-            let box = Unmanaged<VoiceListBox>.fromOpaque(userData).takeUnretainedValue()
-            let info = infoPtr.pointee
-            let id = String(cString: info.id)
-            let name = String(cString: info.name)
-            let provider = String(cString: info.provider)
-            let language = String(cString: info.language)
-            let gender = String(cString: info.gender)
-            box.voices.append(VoiceInfo(id: id, name: name, provider: provider, language: language, gender: gender))
-        }
-
-        _ = vg_tts_list_voices(provider, apiKey, extraParam, cb, boxPointer)
-        return box.voices
-    }
-
-    /// Synthesize Azure cloud voice text into PCM float audio samples at 24kHz.
-    public static func synthesizeAzureCloudVoice(
-        voiceId: String,
-        language: String,
-        text: String,
-        apiKey: String,
-        region: String,
-        options: VoiceGardenSynthesisOptions = VoiceGardenSynthesisOptions(rate: 1.0, pitch: 1.0, volume: 1.0),
-        completion: @escaping (Result<([Float], Double, [VoiceGardenWordMarker]), Error>) -> Void
-    ) {
-        let endpoint = "https://\(region.isEmpty ? "eastus" : region).tts.speech.microsoft.com/cognitiveservices/v1"
-        guard let url = URL(string: endpoint) else {
-            completion(.failure(NSError(domain: "VoiceGarden", code: -1, userInfo: [NSLocalizedDescriptionKey: "Invalid Azure endpoint URL"])))
-            return
-        }
-
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue(apiKey, forHTTPHeaderField: "Ocp-Apim-Subscription-Key")
-        request.setValue("application/ssml+xml", forHTTPHeaderField: "Content-Type")
-        request.setValue("riff-24khz-16bit-mono-pcm", forHTTPHeaderField: "X-Microsoft-OutputFormat")
-        request.setValue("VoiceGarden-macOS", forHTTPHeaderField: "User-Agent")
-
-        let ssml: String
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.hasPrefix("<speak") {
-            ssml = text
-        } else {
-            let escapedText = text.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;")
-            ssml = """
-            <speak version='1.0' xml:lang='\(language.isEmpty ? "en-US" : language)'>
-                <voice xml:lang='\(language.isEmpty ? "en-US" : language)' name='\(voiceId)'>
-                    <prosody rate='\(Int(options.rate * 100))%'>\(escapedText)</prosody>
-                </voice>
-            </speak>
-            """
-        }
-        request.httpBody = ssml.data(using: .utf8)
-
-        URLSession.shared.dataTask(with: request) { data, response, error in
-            if let error = error {
-                completion(.failure(error))
-                return
-            }
-            guard let data = data, data.count > 44 else {
-                let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
-                completion(.failure(NSError(domain: "VoiceGarden", code: -1, userInfo: [NSLocalizedDescriptionKey: "Azure API returned error code \(statusCode)"])))
-                return
-            }
-
-            let pcmData: Data
-            var sampleRate: Double = 24000.0
-
-            if data.count > 44, let header = String(data: data.prefix(4), encoding: .ascii), header == "RIFF" {
-                pcmData = data.advanced(by: 44)
-                let extractedSR = data.withUnsafeBytes { raw -> UInt32 in
-                    raw.load(fromByteOffset: 24, as: UInt32.self)
-                }
-                if extractedSR >= 8000 && extractedSR <= 96000 {
-                    sampleRate = Double(extractedSR)
-                }
-            } else {
-                pcmData = data
-            }
-
-            let sampleCount = pcmData.count / 2
-            var floatSamples = [Float](repeating: 0, count: sampleCount)
-
-            pcmData.withUnsafeBytes { rawBuffer in
-                if let int16Buffer = rawBuffer.bindMemory(to: Int16.self).baseAddress {
-                    for i in 0..<sampleCount {
-                        let sample = Float(int16Buffer[i]) / 32768.0
-                        let scaled = sample * options.volume
-                        floatSamples[i] = min(1.0, max(-1.0, scaled))
-                    }
-                }
-            }
-
-            let totalDuration = Double(sampleCount) / sampleRate
-            let words = text.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }
-            var markers: [VoiceGardenWordMarker] = []
-            var currentOffset = 0
-            var currentTime = 0.0
-
-            let totalChars = max(1, text.count)
-            for word in words {
-                if let range = text.range(of: word, range: text.index(text.startIndex, offsetBy: currentOffset)..<text.endIndex) {
-                    let charOffset = text.distance(from: text.startIndex, to: range.lowerBound)
-                    let charLen = word.count
-                    let wordDuration = (Double(charLen) / Double(totalChars)) * totalDuration
-
-                    markers.append(VoiceGardenWordMarker(
-                        char_offset: UInt32(charOffset),
-                        char_length: UInt32(charLen),
-                        start_time_seconds: currentTime,
-                        duration_seconds: wordDuration
-                    ))
-
-                    currentOffset = charOffset + charLen
-                    currentTime += wordDuration
-                }
-            }
-
-            completion(.success((floatSamples, sampleRate, markers)))
-        }.resume()
-    }
+public struct VoiceGardenError: LocalizedError {
+    public let message: String
+    public init(_ message: String) { self.message = message }
+    public var errorDescription: String? { message }
 }
 
-public struct VoiceInfo: Identifiable, Hashable {
+public struct EngineSetup: Decodable, Identifiable, Sendable {
+    public struct Field: Decodable, Identifiable, Sendable {
+        public let key: String
+        public let label: String
+        public let kind: String
+        public let required: Bool
+        public let defaultValue: String?
+        public let choices: [String]?
+        public let helpText: String?
+        public var id: String { key }
+    }
+
+    public struct Capabilities: Decodable, Sendable {
+        public let requiresInternet: Bool
+        public let supportsRate: Bool
+        public let supportsPitch: Bool
+        public let supportsVolume: Bool
+    }
+
     public let id: String
     public let name: String
-    public let provider: String
-    public let language: String
-    public let gender: String
+    public let fields: [Field]
+    public let capabilities: Capabilities
+    private let requiredAny: [[String]]?
 
-    public init(id: String, name: String, provider: String, language: String, gender: String) {
-        self.id = id
-        self.name = name
-        self.provider = provider
-        self.language = language
-        self.gender = gender
+    public func isConfigured(_ values: [String: String]) -> Bool {
+        fields.allSatisfy { !$0.required || !(values[$0.key] ?? "").isEmpty }
+            && (requiredAny ?? []).allSatisfy { group in
+                group.contains { !(values[$0] ?? "").isEmpty }
+            }
     }
 }
 
-public struct ValidationError: LocalizedError {
-    public let message: String
-    public var errorDescription: String? { message }
+public struct Voice: Codable, Identifiable, Hashable, Sendable {
+    public let engine: String
+    public let model: String?
+    public let voice: String
+    public let name: String
+    public let languages: [String]
+    public let gender: String?
+    public let cloneID: UUID?
+
+    public init(engine: String, model: String? = nil, voice: String, name: String,
+                languages: [String], gender: String? = nil, cloneID: UUID? = nil) {
+        self.engine = engine
+        self.model = model
+        self.voice = voice
+        self.name = name
+        self.languages = languages
+        self.gender = gender
+        self.cloneID = cloneID
+    }
+
+    public var id: String {
+        if let cloneID { return "clone.\(cloneID.uuidString)" }
+        return [engine, model ?? "", voice].map {
+            Data($0.utf8).base64EncodedString().replacingOccurrences(of: "/", with: "_")
+                .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "=", with: "")
+        }.joined(separator: ".")
+    }
+
+    public var canRegister: Bool {
+        ["sherpaonnx", "qwen3-local", "omnivoice-local", "pocket"].contains(engine)
+    }
+
+    public var languageTags: [String] {
+        let tags = languages.map { $0.replacingOccurrences(of: "_", with: "-") }.filter {
+            !$0.isEmpty && $0 != "und" && $0.range(of: #"^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$"#,
+                                                    options: .regularExpression) != nil
+        }
+        return tags.isEmpty ? ["en-US"] : tags
+    }
+}
+
+public struct LocalModel: Decodable, Identifiable, Sendable {
+    public struct Language: Decodable, Sendable {
+        public let code: String
+        public let name: String
+    }
+
+    public let engine: String
+    public let id: String
+    public let name: String
+    public let modelType: String
+    public let languages: [Language]
+    public let filesizeMb: Double
+    public let license: String
+    public let installed: Bool
+    public let updateAvailable: Bool
+    public let availability: String
+    public let missing: [String]?
+    public let reason: String?
+
+    public var supportsReferenceCloning: Bool {
+        (engine == "sherpaonnx" && ["pocket", "zipvoice"].contains(modelType))
+            || ["qwen3-local", "omnivoice-local"].contains(engine)
+    }
+
+    public var canInstall: Bool {
+        ["ready", "needs_download", "needs_bundle"].contains(availability)
+            || (modelType == "zipvoice" && missing == ["vocoder"])
+    }
+}
+
+public enum VoiceGardenRuntime {
+    struct Envelope<Value: Decodable>: Decodable {
+        let value: Value?
+        let error: String?
+    }
+
+    public struct Empty: Decodable {}
+
+    public static func engineSetups() throws -> [EngineSetup] {
+        let engines: [EngineSetup] = try wrapperJSON(tts_get_engine_setups_json())
+        return engines.filter { $0.id != "floravox" }
+    }
+
+    public static func models() throws -> [LocalModel] {
+        try VoiceGardenStorage.configureRuntime()
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        var models: [LocalModel] = try wrapperJSON(tts_models_json(nil), decoder: decoder)
+        if let qwen: LocalModel = try nativeJSON(vg_qwen_model(), decoder: decoder) {
+            models.append(qwen)
+        }
+        return models
+    }
+
+    public static func installedVoices() throws -> [Voice] {
+        struct Installed: Decodable {
+            struct Language: Decodable { let bcp47: String }
+            let engine: String
+            let model: String
+            let voice: String
+            let name: String
+            let languages: [Language]
+        }
+        try VoiceGardenStorage.configureRuntime()
+        let installed: [Installed] = try wrapperJSON(tts_installed_voice_catalog_json())
+        return installed.map {
+            Voice(engine: $0.engine, model: $0.model, voice: $0.voice, name: $0.name,
+                  languages: $0.languages.map(\.bcp47))
+        }
+    }
+
+    public enum CredentialCheck: Sendable {
+        case verified, unverified
+    }
+
+    public static func checkCredentials(engine: String, settings: [String: String]) throws -> CredentialCheck {
+        try VoiceGardenStorage.configureRuntime()
+        let credentials = try encode(settings)
+        guard let context = tts_create(engine, credentials) else { throw wrapperError() }
+        defer { tts_destroy(context) }
+        switch tts_check_credentials(context) {
+        case 1: return .verified
+        case 2: return .unverified
+        case 0: throw VoiceGardenError("The provider rejected these credentials.")
+        default: throw wrapperError(context)
+        }
+    }
+
+    private final class InstallCallbacks {
+        let progress: (Double, String) -> Void
+        let cancelled: () -> Bool
+        init(_ progress: @escaping (Double, String) -> Void, _ cancelled: @escaping () -> Bool) {
+            self.progress = progress
+            self.cancelled = cancelled
+        }
+    }
+
+    public static func install(_ model: LocalModel,
+                               progress: @escaping (Double, String) -> Void,
+                               cancelled: @escaping () -> Bool) throws {
+        try VoiceGardenStorage.configureRuntime()
+        let callbacks = InstallCallbacks(progress, cancelled)
+        let report: VoiceGardenInstallProgress = { fraction, stage, context in
+            guard let context, let stage else { return }
+            Unmanaged<InstallCallbacks>.fromOpaque(context).takeUnretainedValue()
+                .progress(fraction, String(cString: stage))
+        }
+        let isCancelled: VoiceGardenInstallCancelled = { context in
+            guard let context else { return false }
+            return Unmanaged<InstallCallbacks>.fromOpaque(context).takeUnretainedValue().cancelled()
+        }
+        let context = Unmanaged.passUnretained(callbacks).toOpaque()
+        if model.engine == "qwen3-local" {
+            let _: Empty? = try withExtendedLifetime(callbacks) {
+                try nativeJSON(vg_qwen_install(report, isCancelled, context))
+            }
+            return
+        }
+        let success = withExtendedLifetime(callbacks) {
+            tts_model_install(model.engine, model.id, report, isCancelled, context)
+        }
+        guard success else { throw wrapperError() }
+    }
+
+    public static func uninstall(_ model: LocalModel) throws {
+        try VoiceGardenStorage.configureRuntime()
+        if model.engine == "qwen3-local" {
+            let _: Empty? = try nativeJSON(vg_qwen_uninstall())
+            return
+        }
+        guard tts_model_uninstall(model.engine, model.id) else { throw wrapperError() }
+    }
+
+    static func encode(_ value: some Encodable) throws -> String {
+        String(decoding: try JSONEncoder().encode(value), as: UTF8.self)
+    }
+
+    private static func wrapperError(_ context: OpaquePointer? = nil) -> VoiceGardenError {
+        struct Detail: Decodable { let displayMessage: String }
+        if let detail: Detail = try? wrapperJSON(tts_get_last_error_detail_json(context), fallback: false) {
+            return VoiceGardenError(detail.displayMessage)
+        }
+        return VoiceGardenError("The speech runtime could not complete the request.")
+    }
+
+    private static func wrapperJSON<T: Decodable>(_ pointer: UnsafeMutablePointer<CChar>?,
+                                                   decoder: JSONDecoder = JSONDecoder(),
+                                                   fallback: Bool = true) throws -> T {
+        guard let pointer else {
+            throw fallback ? wrapperError() : VoiceGardenError("The speech runtime returned no error detail.")
+        }
+        defer { tts_free_string(pointer) }
+        return try decoder.decode(T.self, from: Data(String(cString: pointer).utf8))
+    }
+
+    static func nativeJSON<T: Decodable>(_ pointer: UnsafeMutablePointer<CChar>?,
+                                         decoder: JSONDecoder = JSONDecoder()) throws -> T? {
+        guard let pointer else { throw VoiceGardenError("The speech runtime returned no response.") }
+        defer { vg_free_json(pointer) }
+        let response = try decoder.decode(Envelope<T>.self, from: Data(String(cString: pointer).utf8))
+        if let error = response.error { throw VoiceGardenError(error) }
+        return response.value
+    }
+}
+
+public struct SynthesisOptions: Sendable {
+    public var rate: Float
+    public var pitch: Float
+    public var volume: Float
+
+    public init(rate: Float = 1, pitch: Float = 1, volume: Float = 1) {
+        self.rate = rate
+        self.pitch = pitch
+        self.volume = volume
+    }
+}
+
+public struct SpeechAudio: Sendable {
+    public struct Marker: Sendable {
+        public let range: NSRange
+        public let start: Double
+    }
+
+    public let samples: [Float]
+    public let sampleRate: Double
+    public let markers: [Marker]
+
+    public func pcmBuffer(sampleRate targetRate: Double? = nil) throws -> AVAudioPCMBuffer {
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1),
+              let count = AVAudioFrameCount(exactly: samples.count), count > 0,
+              let source = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: count),
+              let channel = source.floatChannelData?[0] else {
+            throw VoiceGardenError("The engine returned an invalid audio buffer.")
+        }
+        source.frameLength = count
+        samples.withUnsafeBufferPointer { channel.update(from: $0.baseAddress!, count: $0.count) }
+        guard let targetRate, targetRate != sampleRate else { return source }
+        guard let target = AVAudioFormat(standardFormatWithSampleRate: targetRate, channels: 1),
+              let converter = AVAudioConverter(from: format, to: target),
+              let converted = AVAudioPCMBuffer(pcmFormat: target, frameCapacity:
+                AVAudioFrameCount((Double(count) * targetRate / sampleRate).rounded(.up) + 64)) else {
+            throw VoiceGardenError("Could not prepare speech audio for the output format.")
+        }
+        var supplied = false
+        var error: NSError?
+        let status = converter.convert(to: converted, error: &error) { _, state in
+            state.pointee = supplied ? .endOfStream : .haveData
+            defer { supplied = true }
+            return supplied ? nil : source
+        }
+        guard status != .error, converted.frameLength > 0 else {
+            throw error ?? VoiceGardenError("Audio conversion failed.") as NSError
+        }
+        return converted
+    }
+}
+
+public final class VoiceGardenEngine: @unchecked Sendable {
+    private let handle: OpaquePointer
+
+    public init(engine: String, settings: [String: String] = [:]) throws {
+        try VoiceGardenStorage.configureRuntime()
+        var handle: OpaquePointer?
+        let credentials = try VoiceGardenRuntime.encode(settings)
+        let _: VoiceGardenRuntime.Empty? = try VoiceGardenRuntime.nativeJSON(
+            vg_engine_create(engine, credentials, &handle))
+        guard let handle else { throw VoiceGardenError("Could not open \(engine).") }
+        self.handle = handle
+    }
+
+    deinit { vg_engine_free(handle) }
+
+    public func stop() { vg_engine_stop(handle) }
+
+    public func voices(engine: String) throws -> [Voice] {
+        struct Item: Decodable {
+            let voice: String
+            let name: String
+            let languages: [String]
+            let gender: String?
+        }
+        let items: [Item] = try VoiceGardenRuntime.nativeJSON(vg_engine_voices(handle)) ?? []
+        return items.map {
+            Voice(engine: engine, voice: $0.voice, name: $0.name, languages: $0.languages, gender: $0.gender)
+        }
+    }
+
+    private final class Capture {
+        var bytes = Data()
+        var sampleRate: UInt32 = 0
+        var words: [(String, Double)] = []
+
+        static let audio: VoiceGardenAudio = { bytes, count, rate, context in
+            guard let bytes, let context else { return }
+            let capture = Unmanaged<Capture>.fromOpaque(context).takeUnretainedValue()
+            capture.bytes.append(bytes, count: count)
+            capture.sampleRate = rate
+        }
+
+        static let boundary: VoiceGardenBoundary = { word, start, _, context in
+            guard let word, let context, start.isFinite, start >= 0 else { return }
+            Unmanaged<Capture>.fromOpaque(context).takeUnretainedValue()
+                .words.append((String(cString: word), Double(start)))
+        }
+    }
+
+    public func synthesize(_ text: String, voice: String, options: SynthesisOptions = .init()) throws -> SpeechAudio {
+        let capture = Capture()
+        let context = Unmanaged.passUnretained(capture).toOpaque()
+        let _: VoiceGardenRuntime.Empty? = try withExtendedLifetime(capture) {
+            try VoiceGardenRuntime.nativeJSON(vg_engine_synthesize(handle, text, voice,
+                options.rate, options.pitch, options.volume, Capture.audio, Capture.boundary, context))
+        }
+        let audio: (data: Data, sampleRate: Double)
+        if capture.sampleRate > 0 {
+            audio = (capture.bytes, Double(capture.sampleRate))
+        } else {
+            audio = try Self.readWave(capture.bytes)
+        }
+        let samples = audio.data.withUnsafeBytes { bytes in
+            (0..<(bytes.count / 2)).map { offset in
+                Float(Int16(littleEndian: bytes.loadUnaligned(fromByteOffset: offset * 2, as: Int16.self))) / 32768
+            }
+        }
+        guard !samples.isEmpty else { throw VoiceGardenError("The engine returned no audio.") }
+
+        let duration = Double(samples.count) / audio.sampleRate
+        let source = text as NSString
+        if capture.words.isEmpty {
+            let plain = text.replacingOccurrences(of: #"<[^>]*>"#, with: "", options: .regularExpression)
+            withExtendedLifetime(capture) {
+                vg_estimate_boundaries(plain, Float(duration), Capture.boundary, context)
+            }
+        }
+        var cursor = 0
+        let markers = capture.words.compactMap { word, start -> SpeechAudio.Marker? in
+            guard cursor < source.length, start < duration, !word.isEmpty else { return nil }
+            let range = source.range(of: word, options: .caseInsensitive,
+                                     range: NSRange(location: cursor, length: source.length - cursor))
+            guard range.location != NSNotFound else { return nil }
+            cursor = NSMaxRange(range)
+            return .init(range: range, start: start)
+        }
+        return SpeechAudio(samples: samples, sampleRate: audio.sampleRate, markers: markers)
+    }
+
+    static func readWave(_ bytes: Data) throws -> (Data, Double) {
+        func fourCC(_ offset: Int) -> String {
+            String(decoding: bytes[offset..<(offset + 4)], as: UTF8.self)
+        }
+        func u32(_ offset: Int) -> Int {
+            Int(UInt32(littleEndian: bytes.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self) }))
+        }
+        func u16(_ offset: Int) -> UInt16 {
+            UInt16(littleEndian: bytes.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset, as: UInt16.self) })
+        }
+        let invalid = VoiceGardenError("The engine returned an invalid mono PCM WAV.")
+        guard bytes.count >= 12, fourCC(0) == "RIFF", fourCC(8) == "WAVE" else { throw invalid }
+        var offset = 12
+        var sampleRate = 0
+        var audio: Data?
+        while offset + 8 <= bytes.count {
+            let key = fourCC(offset)
+            let size = u32(offset + 4)
+            let start = offset + 8
+            guard size <= bytes.count - start else { throw invalid }
+            if key == "fmt " {
+                guard size >= 16, u16(start) == 1, u16(start + 2) == 1,
+                      u16(start + 14) == 16 else { throw invalid }
+                sampleRate = u32(start + 4)
+            } else if key == "data" {
+                audio = bytes.subdata(in: start..<(start + size))
+            }
+            offset = start + size + (size % 2)
+        }
+        guard let audio, !audio.isEmpty, audio.count.isMultiple(of: 2),
+              (8_000...192_000).contains(sampleRate) else { throw invalid }
+        return (audio, Double(sampleRate))
+    }
 }

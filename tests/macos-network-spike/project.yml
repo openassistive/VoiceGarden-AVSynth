@@ -1,0 +1,30 @@
+name: VoiceGardenNetworkSpike
+options:
+  deploymentTarget:
+    macOS: "14.0"
+settings:
+  CODE_SIGN_STYLE: Manual
+  CODE_SIGN_IDENTITY: Apple Development
+  GENERATE_INFOPLIST_FILE: YES
+  CURRENT_PROJECT_VERSION: 1
+  MARKETING_VERSION: "1.0"
+targets:
+  SpikeProvider:
+    type: app-extension
+    platform: macOS
+    sources: [Provider, Shared]
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: org.voicegarden.networkspike.Provider
+      INFOPLIST_FILE: Provider/Info.plist
+      CODE_SIGN_ENTITLEMENTS: Network.entitlements
+  VoiceGardenNetworkSpike:
+    type: application
+    platform: macOS
+    sources: [Host, Shared]
+    dependencies:
+      - target: SpikeProvider
+        embed: true
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: org.voicegarden.networkspike
+      INFOPLIST_KEY_LSUIElement: YES
+      CODE_SIGN_ENTITLEMENTS: Network.entitlements

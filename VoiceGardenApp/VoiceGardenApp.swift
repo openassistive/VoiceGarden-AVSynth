@@ -1,42 +1,21 @@
 import SwiftUI
-import AVFoundation
 
 @main
 struct VoiceGardenApp: App {
+    @StateObject private var store = VoiceEngineStore()
+
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            TabView {
+                VoiceCatalogView().tabItem { Label("Voice Store", systemImage: "arrow.down.circle") }
+                PlaygroundView().tabItem { Label("Playground", systemImage: "waveform") }
+                VoiceEnginesView().tabItem { Label("Voice Engines", systemImage: "switch.2") }
+                VoiceCloningView().tabItem { Label("Cloning", systemImage: "person.wave.2") }
+            }
+            .frame(minWidth: 720, minHeight: 510)
+            .environmentObject(store)
+            .task { await store.reloadModels() }
         }
         .windowStyle(.titleBar)
-    }
-}
-
-struct ContentView: View {
-    @State private var selectedTab = 0
-
-    var body: some View {
-        TabView(selection: $selectedTab) {
-            VoiceCatalogView()
-                .tabItem {
-                    Label("Voice Store", systemImage: "arrow.down.circle")
-                }
-                .tag(0)
-
-            PlaygroundView()
-                .tabItem {
-                    Label("Playground", systemImage: "waveform")
-                }
-                .tag(1)
-
-            VoiceEnginesView()
-                .tabItem {
-                    Label("Voice Engines", systemImage: "switch.2")
-                }
-                .tag(2)
-        }
-        .frame(minWidth: 700, minHeight: 500)
-        .onReceive(NotificationCenter.default.publisher(for: .switchToEnginesTab)) { _ in
-            selectedTab = 2
-        }
     }
 }

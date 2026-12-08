@@ -1,84 +1,132 @@
+import AVFAudio
 import XCTest
-import VoiceGardenBridgeC
 @testable import VoiceGardenBridge
 
-/// Live end-to-end scratch verification against a real piper voice
-/// (NOT for commit — model path is machine-local).
 final class LiveSynthesisTests: XCTestCase {
-    static let model = NSHomeDirectory() + "/.rust-tts-wrapper/floravox/en_US-amy-medium/en_US-amy-medium.onnx"
-
-    func testSampleRateAndPlainSynthesis() throws {
-        let engine = VoiceGardenEngine(modelPath: Self.model)
-        XCTAssertNotNil(engine, "engine failed to open amy model")
-        let sr = engine!.sampleRate
-        XCTAssertTrue(sr == 22050 || sr == 24000, "unexpected sample rate: \(sr)")
-
-        var sampleTotal = 0
-        var peaks: [Float] = []
-        let rc = engine!.synthesize(
-            input: "Hello from Voice Garden. This is a live bridge test.",
-            isSSML: false,
-            audioHandler: { samples in
-                sampleTotal += samples.count
-                if let m = samples.map({ abs($0) }).max() { peaks.append(m) }
-            },
-            markerHandler: { _ in }
-        )
-        XCTAssertEqual(rc, 0, "synthesize returned \(rc)")
-        XCTAssertGreaterThan(sampleTotal, sr, "expected > 1s of audio, got \(sampleTotal) samples")
-        XCTAssertGreaterThan(peaks.max() ?? 0, 0.1, "audio is silent (peak \(peaks.max() ?? -1))")
-        XCTAssertEqual(sr, engine!.sampleRate) // accessor consistency
-        print("plain: \(sampleTotal) samples @ \(sr) Hz, peak \(String(format: "%.3f", peaks.max() ?? 0))")
+    // Use an isolated data directory. The wrapper fetches the model and any
+    // required pronunciation bundle using its published registry.
+    func testInstallAndSynthesizeSherpa() throws {
+        guard let modelID = ProcessInfo.processInfo.environment["VOICEGARDEN_TEST_MODEL"] else {
+            throw XCTSkip("Set VOICEGARDEN_TEST_MODEL to run the network-backed model smoke test.")
+        }
+        let catalog = try VoiceGardenRuntime.models()
+        let model = try XCTUnwrap(catalog.first { $0.id == modelID && $0.engine == "sherpaonnx" })
+        if !model.installed {
+            try VoiceGardenRuntime.install(model, progress: { _, _ in }, cancelled: { false })
+        }
+        let voice = try XCTUnwrap(VoiceGardenRuntime.installedVoices().first { $0.model == modelID })
+        let engine = try VoiceGardenEngine(engine: voice.engine,
+                                           settings: VoiceGardenStorage.synthesisSettings(for: voice))
+        let started = Date()
+        let audio = try engine.synthesize("Hello, this is VoiceGarden.", voice: voice.voice)
+        let elapsed = Date().timeIntervalSince(started)
+        XCTAssertGreaterThan(audio.samples.count, Int(audio.sampleRate / 2))
+        XCTAssertGreaterThan(audio.samples.map(abs).max() ?? 0, 0.05)
+        XCTAssertFalse(audio.markers.isEmpty)
+        XCTAssertGreaterThan(try audio.pcmBuffer(sampleRate: 48_000).frameLength, 0)
+        let duration = Double(audio.samples.count) / audio.sampleRate
+        print("Sherpa \(modelID): \(audio.samples.count) frames at \(audio.sampleRate) Hz, \(audio.markers.count) markers")
+        print(String(format: "Synthesis %.3f s, audio %.3f s, RTF %.3f", elapsed, duration, elapsed / duration))
     }
 
-    func testSSMLAndMarkers() throws {
-        let engine = VoiceGardenEngine(modelPath: Self.model)
-        XCTAssertNotNil(engine)
-
-        let ssml = "<speak>Hello <break time=\"250ms\"/> world. The time is <say-as interpret-as=\"time\">2:30 PM</say-as>.</speak>"
-        var markers: [VoiceGardenWordMarker] = []
-        var total = 0
-        let rc = engine!.synthesize(
-            input: ssml,
-            isSSML: true,
-            audioHandler: { samples in total += samples.count },
-            markerHandler: { markers.append($0) }
-        )
-        XCTAssertEqual(rc, 0)
-        XCTAssertGreaterThan(total, 0)
-        XCTAssertGreaterThanOrEqual(markers.count, 3, "expected word markers, got \(markers.count)")
-
-        // markers must be ordered and inside the audio duration
-        let duration = Double(total) / Double(engine!.sampleRate)
-        for i in 1..<markers.count {
-            XCTAssertLessThanOrEqual(markers[i - 1].start_time_seconds, markers[i].start_time_seconds, "markers out of order")
+    func testSherpaPocketClonesFromReference() throws {
+        guard ProcessInfo.processInfo.environment["VOICEGARDEN_TEST_CLONING"] == "1",
+              let donorModel = ProcessInfo.processInfo.environment["VOICEGARDEN_TEST_MODEL"] else {
+            throw XCTSkip("Enable VOICEGARDEN_TEST_CLONING and set a source model for the local cloning smoke test.")
         }
-        if let last = markers.last {
-            XCTAssertLessThan(last.start_time_seconds + last.duration_seconds, duration + 0.5, "marker beyond audio end")
+        let catalog = try VoiceGardenRuntime.models()
+        let pocket = try XCTUnwrap(catalog.first { $0.id == "kyutai-en-pocket-tts-int8" })
+        let donor = try XCTUnwrap(catalog.first { $0.id == donorModel })
+        for model in [donor, pocket] where !model.installed {
+            try VoiceGardenRuntime.install(model, progress: { _, _ in }, cancelled: { false })
         }
-        print("ssml: \(total) samples, \(markers.count) markers, duration \(String(format: "%.2f", duration))s")
-        for m in markers.prefix(5) {
-            print("  marker '\(String(describing: m))'")
+        let source = try VoiceGardenEngine(engine: donor.engine, settings: ["modelId": donor.id])
+        let recording = try source.synthesize("Guten Morgen. Dies ist eine kurze Aufnahme zum Testen.", voice: "")
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let reference = directory.appendingPathComponent("reference.wav")
+        let buffer = try recording.pcmBuffer()
+        do {
+            let format = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatInt16,
+                sampleRate: recording.sampleRate, channels: 1, interleaved: true))
+            let file = try AVAudioFile(forWriting: reference, settings: format.settings)
+            try file.write(from: buffer)
+        }
+        let engine = try VoiceGardenEngine(engine: pocket.engine, settings: [
+            "modelId": pocket.id, "referenceAudio": reference.path,
+        ])
+        let cloned = try engine.synthesize("This is a local VoiceGarden clone.", voice: "")
+        XCTAssertGreaterThan(cloned.samples.count, Int(cloned.sampleRate / 2))
+        XCTAssertGreaterThan(cloned.samples.map(abs).max() ?? 0, 0.05)
+    }
+
+    func testDownloadedGGUFClonesWithoutManualFiles() throws {
+        guard let engines = ProcessInfo.processInfo.environment["VOICEGARDEN_TEST_GGUF"] else {
+            throw XCTSkip("Set VOICEGARDEN_TEST_GGUF to qwen3-local or omnivoice-local for the model download smoke test.")
+        }
+        let catalog = try VoiceGardenRuntime.models()
+        let donor = try XCTUnwrap(catalog.first { $0.id == "piper-en_US-amy-medium" })
+        if !donor.installed {
+            try VoiceGardenRuntime.install(donor, progress: { _, _ in }, cancelled: { false })
+        }
+        let phrase = "This is a short reference recording for the VoiceGarden local voice clone."
+        let source = try VoiceGardenEngine(engine: donor.engine, settings: ["modelId": donor.id])
+        let recording = try source.synthesize(phrase, voice: "")
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let reference = directory.appendingPathComponent("reference.wav")
+        let buffer = try recording.pcmBuffer(sampleRate: 24_000)
+        let format = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatInt16,
+            sampleRate: buffer.format.sampleRate, channels: 1, interleaved: true))
+        do {
+            let file = try AVAudioFile(forWriting: reference, settings: format.settings)
+            try file.write(from: buffer)
+        }
+
+        for engine in engines.split(separator: ",").map(String.init) {
+            let model = try XCTUnwrap(catalog.first { $0.engine == engine && $0.supportsReferenceCloning })
+            if !model.installed {
+                var report = -1
+                try VoiceGardenRuntime.install(model, progress: { fraction, stage in
+                    let percent = Int(fraction * 100)
+                    if percent / 10 > report {
+                        report = percent / 10
+                        print("\(engine) \(stage): \(percent)%")
+                        fflush(stdout)
+                    }
+                }, cancelled: { false })
+            }
+            XCTAssertTrue(try VoiceGardenRuntime.models().contains { $0.id == model.id && $0.installed })
+            var settings = ["modelId": model.id]
+            var voice = "en"
+            if engine == "qwen3-local" {
+                var request = VoiceCloning.Request(action: "enroll", engine: engine, credentials: settings)
+                request.name = "VoiceGarden smoke test"
+                request.language = "en-US"
+                request.source = reference.path
+                let outcome = try VoiceCloning.request(request, as: VoiceCloning.Outcome.self)
+                voice = try XCTUnwrap(outcome?.handle?.voiceID)
+            } else {
+                settings["referenceAudio"] = reference.path
+                settings["referenceText"] = phrase
+            }
+            let clonedEngine = try VoiceGardenEngine(engine: engine, settings: settings)
+            let audio = try clonedEngine.synthesize("Hello, this is a local clone.", voice: voice)
+            XCTAssertGreaterThan(audio.samples.count, Int(audio.sampleRate / 2))
+            XCTAssertGreaterThan(audio.samples.map(abs).max() ?? 0, 0.05)
         }
     }
 
-    func testRateAndVolumeOptions() throws {
-        let engine = VoiceGardenEngine(modelPath: Self.model)
-        XCTAssertNotNil(engine)
-        func len(_ rate: Float, _ vol: Float) -> Int {
-            var n = 0
-            _ = engine!.synthesize(
-                input: "The quick brown fox jumps over the lazy dog.",
-                isSSML: false,
-                options: VoiceGardenSynthesisOptions(rate: rate, pitch: 1.0, volume: vol),
-                audioHandler: { s in n += s.count },
-                markerHandler: { _ in }
-            )
-            return n
+    func testEdgeVoiceListAndWAV() throws {
+        guard ProcessInfo.processInfo.environment["VOICEGARDEN_TEST_EDGE"] == "1" else {
+            throw XCTSkip("Set VOICEGARDEN_TEST_EDGE=1 to exercise Microsoft's live endpoint.")
         }
-        let normal = len(1.0, 1.0)
-        let fast = len(2.0, 1.0)
-        XCTAssertLessThan(fast, normal, "rate 2.0 should shorten output: normal \(normal), fast \(fast)")
-        print("rate check: normal \(normal) samples, fast \(fast) samples")
+        let engine = try VoiceGardenEngine(engine: "edge")
+        XCTAssertFalse(try engine.voices(engine: "edge").isEmpty)
+        let audio = try engine.synthesize("Hello from VoiceGarden.", voice: "en-US-AriaNeural")
+        XCTAssertGreaterThan(audio.samples.count, Int(audio.sampleRate / 2))
+        XCTAssertGreaterThan(audio.samples.map(abs).max() ?? 0, 0.05)
     }
 }

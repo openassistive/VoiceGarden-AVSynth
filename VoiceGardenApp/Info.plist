@@ -15,10 +15,14 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0</string>
+	<string>1.0.0</string>
 	<key>CFBundleVersion</key>
 	<string>1</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Record a voice sample or consent statement for a voice you choose to clone.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Use speech recognition on this Mac to transcribe the reference recording for a voice clone.</string>
 </dict>
 </plist>

@@ -1,173 +1,83 @@
 import XCTest
 import AVFAudio
 import CoreAudioKit
-import VoiceGardenBridgeC
+import VoiceGardenBridge
 @testable import VoiceGardenAudioUnit
 
-/// Headless exercise of the system AudioUnit: synthesizeSpeechRequest feeding
-/// the internal render block, with marker capture — no appex, no speechsynthesisd.
 final class AudioUnitTests: XCTestCase {
-    static let modelSource = NSHomeDirectory()
-        + "/.rust-tts-wrapper/floravox/en_US-amy-medium/en_US-amy-medium.onnx"
-
-    /// AVSpeechSynthesisProviderAudioUnit falls back to App Support without the
-    /// App Group entitlement, which is exactly what a test runner has.
-    static var modelsDir: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
-            .first!.appendingPathComponent("VoiceGarden/models")
-    }
-
-    /// Mirrors the unit's own lookup: prefer the App Group container (the test
-    /// runner does get one), else the App Support fallback.
-    static var stagedModelPath: URL {
-        let fm = FileManager.default
-        let dir: URL
-        if let group = fm.containerURL(forSecurityApplicationGroupIdentifier: "group.org.voicegarden.mac") {
-            dir = group.appendingPathComponent("models")
-        } else {
-            dir = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)
-                .first!.appendingPathComponent("VoiceGarden/models")
-        }
-        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appendingPathComponent("en_US-amy-medium.onnx")
-    }
-
-    private func stageModel() throws -> URL {
-        let dst = Self.stagedModelPath
-        if !FileManager.default.fileExists(atPath: dst.path) {
-            try FileManager.default.copyItem(atPath: Self.modelSource, toPath: dst.path)
-        }
-        return dst
-    }
-
-    private func fourCC(_ s: String) -> FourCharCode {
-        var code: FourCharCode = 0
-        for byte in s.utf8.prefix(4) { code = (code << 8) | FourCharCode(byte) }
-        return code
-    }
-
     private func makeUnit() throws -> VoiceGardenAudioUnit {
-        var cd = AudioComponentDescription()
-        cd.componentType = fourCC("ausp")
-        cd.componentSubType = fourCC("vgdn")
-        cd.componentManufacturer = fourCC("Vgdn")
-        cd.componentFlags = 0
-        cd.componentFlagsMask = 0
-        return try VoiceGardenAudioUnit(componentDescription: cd, options: [])
+        func fourCC(_ value: String) -> UInt32 {
+            value.utf8.reduce(0) { ($0 << 8) | UInt32($1) }
+        }
+        return try VoiceGardenAudioUnit(componentDescription: .init(
+            componentType: fourCC("ausp"), componentSubType: fourCC("vgdn"),
+            componentManufacturer: fourCC("Vgdn"), componentFlags: 0, componentFlagsMask: 0))
     }
 
-    func testModelMissingSignalsEmptyMetadata() throws {
+    func testUnknownVoiceCompletesWithSilence() throws {
         let unit = try makeUnit()
-        var captured: Int?
-        unit.speechSynthesisOutputMetadataBlock = { markers, _ in captured = markers.count }
-
-        let voice = AVSpeechSynthesisProviderVoice(
-            name: "missing", identifier: "org.voicegarden.mac.voice.no_such_model",
+        var count: Int?
+        unit.speechSynthesisOutputMetadataBlock = { markers, _ in count = markers.count }
+        let unknown = AVSpeechSynthesisProviderVoice(name: "Unknown",
+            identifier: VoiceGardenStorage.voicePrefix + UUID().uuidString,
             primaryLanguages: ["en-US"], supportedLanguages: ["en-US"])
-        let request = AVSpeechSynthesisProviderRequest(
-            ssmlRepresentation: "<speak>nothing</speak>", voice: voice)
-        unit.synthesizeSpeechRequest(request)
-
-        XCTAssertEqual(captured, 0, "missing model should signal empty metadata, got \(String(describing: captured))")
+        unit.synthesizeSpeechRequest(.init(ssmlRepresentation: "<speak>Hello</speak>", voice: unknown))
+        XCTAssertEqual(count, 0)
+        let result = render(unit, frames: 32)
+        XCTAssertEqual(result.status, noErr)
+        XCTAssertTrue(result.complete)
+        XCTAssertTrue(result.samples.allSatisfy { $0 == 0 })
     }
 
-    func testSynthesizeSpeechRequestRendersAndEmitsMarkers() throws {
-        // 1. stage the model where the unit looks for it
-        try stageModel()
+    func testRegisteredSherpaRendersAndReportsByteOffsets() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let model = environment["VOICEGARDEN_TEST_MODEL"], environment["VOICEGARDEN_DATA_DIR"] != nil else {
+            throw XCTSkip("Configure an isolated data directory and a live model first.")
+        }
+        let entry = try XCTUnwrap(VoiceGardenRuntime.models().first { $0.id == model && $0.engine == "sherpaonnx" })
+        if !entry.installed {
+            try VoiceGardenRuntime.install(entry, progress: { _, _ in }, cancelled: { false })
+        }
+        let stock = try XCTUnwrap(VoiceGardenRuntime.installedVoices().first { $0.model == model })
+        let voice = Voice(engine: stock.engine, model: stock.model, voice: stock.voice,
+                          name: "VoiceGarden Test", languages: stock.languages, cloneID: UUID())
+        // Register a unique alias without disturbing an existing default voice.
+        let clone = SavedClone(id: try XCTUnwrap(voice.cloneID), engine: voice.engine,
+                               name: voice.name, language: voice.languageTags[0])
+        VoiceGardenStorage.saveClone(clone)
+        VoiceGardenStorage.register(voice)
+        defer { VoiceGardenStorage.removeClone(clone); VoiceGardenStorage.unregister(voice: voice) }
         let unit = try makeUnit()
-
-        // 2. capture the word markers the system would receive
+        let registered = try XCTUnwrap(unit.speechVoices.first { $0.identifier == VoiceGardenStorage.voicePrefix + voice.id })
         var markers: [AVSpeechSynthesisMarker] = []
-        unit.speechSynthesisOutputMetadataBlock = { m, _ in markers = m }
-
-        // 3. request synthesis (SSML — the unit always treats input as SSML)
-        let voice = AVSpeechSynthesisProviderVoice(
-            name: "Amy (medium)", identifier: "org.voicegarden.mac.voice.en_US-amy-medium",
-            primaryLanguages: ["en-US"], supportedLanguages: ["en-US"])
-        let request = AVSpeechSynthesisProviderRequest(
-            ssmlRepresentation: "<speak>Hello audio unit render test.</speak>", voice: voice)
-        unit.synthesizeSpeechRequest(request)
-
-        XCTAssertFalse(markers.isEmpty, "no word markers delivered")
-        for m in markers {
-            XCTAssertEqual(m.mark, AVSpeechSynthesisMarker.Mark.word)
-            XCTAssertGreaterThan(m.textRange.length, 0)
+        unit.speechSynthesisOutputMetadataBlock = { received, _ in markers = received }
+        unit.synthesizeSpeechRequest(.init(ssmlRepresentation: "<speak>Hello, this is a live test.</speak>", voice: registered))
+        XCTAssertFalse(markers.isEmpty)
+        XCTAssertTrue(markers.allSatisfy { $0.byteSampleOffset.isMultiple(of: 4) && $0.textRange.length > 0 })
+        var peak: Float = 0
+        var complete = false
+        for _ in 0..<128 {
+            let result = render(unit, frames: 1024)
+            XCTAssertEqual(result.status, noErr)
+            peak = max(peak, result.samples.map(abs).max() ?? 0)
+            if result.complete { complete = true; break }
         }
-
-        // 4. pull the internal render block until offline-complete
-        let format = AVAudioFormat(standardFormatWithSampleRate: 22_050, channels: 1)!
-        var timestamp = AudioTimeStamp()
-        var samples: [Float] = []
-        var actionFlags: AudioUnitRenderActionFlags = []
-        for _ in 0..<4096 {
-            var actionFlagsThisCall = AudioUnitRenderActionFlags()
-            let frames: AVAudioFrameCount = 4096
-            var bufferList = AudioBufferList(
-                mNumberBuffers: 1,
-                mBuffers: AudioBuffer(
-                    mNumberChannels: 1,
-                    mDataByteSize: UInt32(MemoryLayout<Float>.size * Int(frames)),
-                    mData: nil))
-            // allocate storage the AudioBufferList entry points at
-            let storage = UnsafeMutablePointer<Float>.allocate(capacity: Int(frames))
-            defer { storage.deallocate() }
-            bufferList.mBuffers.mData = UnsafeMutableRawPointer(storage)
-
-            let status = withUnsafeMutablePointer(to: &bufferList) { blp in
-                unit.internalRenderBlock(
-                    &actionFlagsThisCall, &timestamp, frames, 0, blp, nil, nil)
-            }
-            XCTAssertEqual(status, noErr)
-            samples.append(contentsOf: UnsafeBufferPointer(start: storage, count: Int(frames)))
-            if !actionFlagsThisCall.contains(.offlineUnitRenderAction_Complete) {
-                continue
-            }
-            break
-        }
-        XCTAssertFalse(actionFlags.contains(.offlineUnitRenderAction_Complete) == false && samples.isEmpty)
-        XCTAssertGreaterThan(samples.count, 22_050, "expected > 1s of rendered audio, got \(samples.count) frames")
-        let peak = samples.map { abs($0) }.max() ?? 0
-        XCTAssertGreaterThan(peak, 0.1, "rendered audio is silent (peak \(peak))")
-        print("rendered \(samples.count) frames, peak \(String(format: "%.3f", peak)), \(markers.count) markers")
-    }
-
-    func testSpeechVoicesReadsDefaults() {
-        let defaults = UserDefaults(suiteName: "group.org.voicegarden.mac")
-        defaults?.set(["en_US-amy-medium|en-US"], forKey: "voices")
-
-        let unit = try! makeUnit()
-        let voices = unit.speechVoices
-        XCTAssertEqual(voices.count, 1)
-        XCTAssertEqual(voices.first?.identifier, "org.voicegarden.mac.voice.en_US-amy-medium")
-        XCTAssertEqual(voices.first?.primaryLanguages, ["en-US"])
-        XCTAssertTrue(voices.first?.name.contains("Amy") ?? false)
-    }
-
-    func testCancelStopsDelivery() throws {
-        try stageModel()
-        let unit = try makeUnit()
-        var samplesSeen = false
-        var timestamp = AudioTimeStamp()
-        unit.speechSynthesisOutputMetadataBlock = { _, _ in }
-        let voice = AVSpeechSynthesisProviderVoice(
-            name: "Amy", identifier: "org.voicegarden.mac.voice.en_US-amy-medium",
-            primaryLanguages: ["en-US"], supportedLanguages: ["en-US"])
-        let request = AVSpeechSynthesisProviderRequest(
-            ssmlRepresentation: "<speak>Cancel me quickly please.</speak>", voice: voice)
+        XCTAssertTrue(complete)
+        XCTAssertGreaterThan(peak, 0.05)
         unit.cancelSpeechRequest()
-        unit.synthesizeSpeechRequest(request)
-        // after cancel-then-request, a fresh request must still synthesise:
-        // internalRenderBlock should produce audio.
-        let frames: AVAudioFrameCount = 1024
-        var bufferList = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(mNumberChannels: 1, mDataByteSize: 4 * frames, mData: nil))
-        let storage = UnsafeMutablePointer<Float>.allocate(capacity: Int(frames))
-        defer { storage.deallocate() }
-        bufferList.mBuffers.mData = UnsafeMutableRawPointer(storage)
-        var actionFlags = AudioUnitRenderActionFlags()
-        _ = withUnsafeMutablePointer(to: &bufferList) { blp in
-            unit.internalRenderBlock(&actionFlags, &timestamp, frames, 0, blp, nil, nil)
+        XCTAssertTrue(render(unit, frames: 32).complete)
+    }
+
+    private func render(_ unit: VoiceGardenAudioUnit, frames: UInt32)
+        -> (status: OSStatus, complete: Bool, samples: [Float]) {
+        var samples = [Float](repeating: 1, count: Int(frames))
+        var flags: AudioUnitRenderActionFlags = []
+        var timestamp = AudioTimeStamp()
+        let status = samples.withUnsafeMutableBufferPointer { samples in
+            var buffers = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(
+                mNumberChannels: 1, mDataByteSize: frames * 4, mData: samples.baseAddress))
+            return unit.internalRenderBlock(&flags, &timestamp, frames, 0, &buffers, nil, nil)
         }
-        samplesSeen = (UnsafeBufferPointer(start: storage, count: Int(frames)).map { abs($0) }.max() ?? 0) > 0
-        XCTAssertTrue(samplesSeen, "fresh request after cancel should render audio")
+        return (status, flags.contains(.offlineUnitRenderAction_Complete), samples)
     }
 }

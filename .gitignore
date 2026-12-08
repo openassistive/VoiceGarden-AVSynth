@@ -20,3 +20,6 @@ xcuserdata/
 # Local model test files
 *.onnx
 *.onnx.json
+
+# Generated native runtime
+.native/

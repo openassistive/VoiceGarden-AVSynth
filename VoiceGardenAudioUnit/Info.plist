@@ -15,39 +15,39 @@
 	<key>CFBundlePackageType</key>
 	<string>XPC!</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0</string>
+	<string>1.0.0</string>
 	<key>CFBundleVersion</key>
 	<string>1</string>
 	<key>NSExtension</key>
 	<dict>
-		<key>NSExtensionPointIdentifier</key>
-		<string>com.apple.AudioUnit</string>
-		<key>NSExtensionPrincipalClass</key>
-		<string>$(PRODUCT_MODULE_NAME).VoiceGardenAudioUnitFactory</string>
 		<key>NSExtensionAttributes</key>
 		<dict>
 			<key>AudioComponents</key>
 			<array>
 				<dict>
-					<key>name</key>
-					<string>VoiceGarden: Speech Synthesizer</string>
-					<key>type</key>
-					<string>ausp</string>
-					<key>subtype</key>
-					<string>vgdn</string>
 					<key>manufacturer</key>
 					<string>Vgdn</string>
-					<key>version</key>
-					<integer>67072</integer>
+					<key>name</key>
+					<string>VoiceGarden: Speech Synthesizer</string>
 					<key>sandboxSafe</key>
 					<true/>
+					<key>subtype</key>
+					<string>vgdn</string>
 					<key>tags</key>
 					<array>
 						<string>Speech Synthesizer</string>
 					</array>
+					<key>type</key>
+					<string>ausp</string>
+					<key>version</key>
+					<integer>67072</integer>
 				</dict>
 			</array>
 		</dict>
+		<key>NSExtensionPointIdentifier</key>
+		<string>com.apple.AudioUnit</string>
+		<key>NSExtensionPrincipalClass</key>
+		<string>$(PRODUCT_MODULE_NAME).VoiceGardenAudioUnitFactory</string>
 	</dict>
 </dict>
 </plist>

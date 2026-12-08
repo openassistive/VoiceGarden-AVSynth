@@ -1,81 +1,38 @@
 import AVFoundation
 import Foundation
 
-class SpeechDelegate: NSObject, AVSpeechSynthesizerDelegate {
-    let semaphore = DispatchSemaphore(value: 0)
-
-    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didStart utterance: AVSpeechUtterance) {
-        print("[+] System AVSpeechSynthesizer started speech playback.")
-    }
-
-    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, willSpeakRangeOfSpeechString characterRange: NSRange, utterance: AVSpeechUtterance) {
-        let text = utterance.speechString
-        if let range = Range(characterRange, in: text) {
-            let word = String(text[range])
-            print("  -> Word Marker Fired: \"\(word)\" (range: \(characterRange.location)...\(characterRange.location + characterRange.length))")
-        }
-    }
+final class SpeechDelegate: NSObject, AVSpeechSynthesizerDelegate {
+    var finished = false
+    var cancelled = false
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        print("[+] System AVSpeechSynthesizer completed playback cleanly.")
-        semaphore.signal()
+        finished = true
     }
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
-        print("[!] System AVSpeechSynthesizer speech cancelled.")
-        semaphore.signal()
+        cancelled = true
     }
 }
 
-func runInteropTest() {
-    print("==================================================")
-    print(" VoiceGarden-AVSynth macOS Interoperability Test ")
-    print("==================================================")
-
-    // Trigger registration update for provider voices
-    AVSpeechSynthesisProviderVoice.updateSpeechVoices()
-
-    let availableVoices = AVSpeechSynthesisVoice.speechVoices()
-    print("[+] Registered System Voices (\(availableVoices.count)):")
-    for v in availableVoices {
-        print("  - [\(v.identifier)] \(v.name) (\(v.language))")
-    }
-
-    let voiceGardenVoice = availableVoices.first(where: { $0.identifier.contains("org.voicegarden.voice") }) ?? availableVoices.first
-
-    guard let voice = voiceGardenVoice else {
-        print("[!] No speech provider voices available. Make sure VoiceGarden.app has registered voices.")
-        return
-    }
-
-    print("\n[+] Testing AVSpeechSynthesizer with voice: \(voice.name) [\(voice.identifier)]")
-
-    let utteranceText = "VoiceGarden is now integrated system-wide into macOS AVSpeechSynthesizer."
-    let utterance = AVSpeechUtterance(string: utteranceText)
-    
-    // Find matching AVSpeechSynthesisVoice if registered in system pool
-    if let sysVoice = AVSpeechSynthesisVoice(identifier: voice.identifier) {
-        utterance.voice = sysVoice
-        print("[+] Successfully mapped system voice identifier.")
-    } else {
-        print("[i] Testing provider voice direct configuration.")
-    }
-
-    let synthesizer = AVSpeechSynthesizer()
-    let delegate = SpeechDelegate()
-    synthesizer.delegate = delegate
-
-    synthesizer.speak(utterance)
-
-    // Wait for playback completion or 10s timeout
-    let timeout = delegate.semaphore.wait(timeout: .now() + 10.0)
-    if timeout == .timedOut {
-        print("[!] Interoperability test timed out.")
-    } else {
-        print("==================================================")
-        print(" Interoperability Verification: PASSED")
-        print("==================================================")
-    }
+let prefix = "org.voicegarden.mac.voice."
+let requested = CommandLine.arguments.dropFirst().first
+let available = AVSpeechSynthesisVoice.speechVoices().filter { $0.identifier.contains(prefix) }
+guard let voice = available.first(where: { requested == nil || $0.identifier == requested }) else {
+    print("No matching VoiceGarden voice is visible to AVSpeechSynthesizer.")
+    exit(1)
 }
 
-runInteropTest()
+print("Testing \(voice.name) [\(voice.identifier)]")
+let synthesizer = AVSpeechSynthesizer()
+let delegate = SpeechDelegate()
+synthesizer.delegate = delegate
+let utterance = AVSpeechUtterance(string: "VoiceGarden system speech verification.")
+utterance.voice = voice
+synthesizer.speak(utterance)
+
+let deadline = Date().addingTimeInterval(20)
+while !delegate.finished && !delegate.cancelled && Date() < deadline {
+    RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+}
+print(delegate.finished ? "VoiceGarden playback completed." : "VoiceGarden playback did not complete.")
+exit(delegate.finished ? 0 : 1)

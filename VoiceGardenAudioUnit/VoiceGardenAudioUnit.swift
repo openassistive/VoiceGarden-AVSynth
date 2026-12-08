@@ -1,7 +1,6 @@
 import AVFoundation
 import CoreAudioKit
 import VoiceGardenBridge
-import VoiceGardenBridgeC
 
 public class VoiceGardenAudioUnitFactory: NSObject, AUAudioUnitFactory {
     private var audioUnit: AUAudioUnit?
@@ -20,301 +19,162 @@ public class VoiceGardenAudioUnitFactory: NSObject, AUAudioUnitFactory {
     }
 }
 
-/// System-wide AVSpeechSynthesisProviderAudioUnit implementation for VoiceGarden-AVSynth.
-public class VoiceGardenAudioUnit: AVSpeechSynthesisProviderAudioUnit {
-
-    private var currentEngine: VoiceGardenEngine?
-    private var isCancelled: Bool = false
-    private let appGroupIdentifier = "group.org.voicegarden.mac"
-
-    private var outputBus: AUAudioUnitBus
-    private var _outputBusses: AUAudioUnitBusArray!
-    private var _inputBusses: AUAudioUnitBusArray!
-    private var format: AVAudioFormat
-    private var currentPCMBuffer: AVAudioPCMBuffer?
-    private var framePosition: AVAudioFramePosition = 0
+/// Renders offline VoiceGarden voices for AVSpeechSynthesizer and accessibility clients.
+public final class VoiceGardenAudioUnit: AVSpeechSynthesisProviderAudioUnit {
+    private let outputBus: AUAudioUnitBus
+    private var buses: AUAudioUnitBusArray!
+    private var emptyBuses: AUAudioUnitBusArray!
+    private let stateLock = NSLock()
+    private var requestID = UUID()
+    private var engine: VoiceGardenEngine?
+    private var buffer: AVAudioPCMBuffer?
+    private var frame = 0
+    private var synthesizing = false
+    private var renderScratch: AVAudioPCMBuffer?
 
     @objc
-    public override init(componentDescription: AudioComponentDescription, options: AudioComponentInstantiationOptions = []) throws {
-        let basicDescription = AudioStreamBasicDescription(
-            mSampleRate: 22_050,
-            mFormatID: kAudioFormatLinearPCM,
-            mFormatFlags: kAudioFormatFlagsNativeFloatPacked | kAudioFormatFlagIsNonInterleaved,
-            mBytesPerPacket: 4,
-            mFramesPerPacket: 1,
-            mBytesPerFrame: 4,
-            mChannelsPerFrame: 1,
-            mBitsPerChannel: 32,
-            mReserved: 0
-        )
-
-        self.format = AVAudioFormat(cmAudioFormatDescription: try! CMAudioFormatDescription(audioStreamBasicDescription: basicDescription))
-        self.outputBus = try AUAudioUnitBus(format: self.format)
-
+    public override init(componentDescription: AudioComponentDescription,
+                         options: AudioComponentInstantiationOptions = []) throws {
+        let format = AVAudioFormat(standardFormatWithSampleRate: 22_050, channels: 1)!
+        outputBus = try AUAudioUnitBus(format: format)
         try super.init(componentDescription: componentDescription, options: options)
-
-        self._outputBusses = AUAudioUnitBusArray(
-            audioUnit: self,
-            busType: AUAudioUnitBusType.output,
-            busses: [self.outputBus]
-        )
-        self._inputBusses = AUAudioUnitBusArray(
-            audioUnit: self,
-            busType: AUAudioUnitBusType.input,
-            busses: []
-        )
+        buses = AUAudioUnitBusArray(audioUnit: self, busType: .output, busses: [outputBus])
+        emptyBuses = AUAudioUnitBusArray(audioUnit: self, busType: .input, busses: [])
     }
 
-    public override var channelCapabilities: [NSNumber]? {
-        return [NSNumber(value: 0), NSNumber(value: 1)]
-    }
-
-    public override var outputBusses: AUAudioUnitBusArray {
-        return _outputBusses
-    }
-
-    public override var inputBusses: AUAudioUnitBusArray {
-        return _inputBusses
-    }
+    public override var channelCapabilities: [NSNumber]? { [0, 1] }
+    public override var outputBusses: AUAudioUnitBusArray { buses }
+    public override var inputBusses: AUAudioUnitBusArray { emptyBuses }
 
     public override func allocateRenderResources() throws {
+        guard outputBus.format.channelCount == 1,
+              outputBus.format.commonFormat == .pcmFormatFloat32,
+              let scratch = AVAudioPCMBuffer(pcmFormat: outputBus.format, frameCapacity: maximumFramesToRender) else {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(kAudioUnitErr_FormatNotSupported))
+        }
+        renderScratch = scratch
         try super.allocateRenderResources()
     }
 
+    public override func deallocateRenderResources() {
+        super.deallocateRenderResources()
+        renderScratch = nil
+    }
+
     public override var internalRenderBlock: AUInternalRenderBlock {
-        return { [weak self] actionFlags, timestamp, frameCount, outputBusNumber, outputAudioBufferList, _, _ in
-            guard let self = self else { return noErr }
-
-            let unsafeBuffer = UnsafeMutableAudioBufferListPointer(outputAudioBufferList)[0]
-            let frames = unsafeBuffer.mData!.assumingMemoryBound(to: Float32.self)
-
-            for frame in 0..<frameCount {
-                frames[Int(frame)] = 0.0
+        { [weak self] flags, _, frameCount, _, output, _, _ in
+            guard let self else { return kAudioUnitErr_Uninitialized }
+            let output = UnsafeMutableAudioBufferListPointer(output)
+            guard output.count == 1 else { return kAudioUnitErr_FormatNotSupported }
+            if output[0].mData == nil {
+                guard let scratch = self.renderScratch, frameCount <= scratch.frameCapacity,
+                      let channel = scratch.floatChannelData?[0] else { return kAudioUnitErr_TooManyFramesToProcess }
+                output[0].mData = UnsafeMutableRawPointer(channel)
             }
+            let byteCount = Int(frameCount) * MemoryLayout<Float>.size
+            output[0].mDataByteSize = UInt32(byteCount)
+            guard let destination = output[0].mData else { return kAudio_ParamError }
+            memset(destination, 0, byteCount)
 
-            guard let currentBuffer = self.currentPCMBuffer else {
-                return noErr
-            }
-
-            let sourceBuffer = UnsafeMutableAudioBufferListPointer(currentBuffer.mutableAudioBufferList)[0]
-            let sourceFrames = sourceBuffer.mData!.assumingMemoryBound(to: Float32.self)
-
-            for frame in 0..<frameCount {
-                if self.framePosition < currentBuffer.frameLength {
-                    frames[Int(frame)] = sourceFrames[Int(self.framePosition)]
-                    self.framePosition += 1
-                } else {
-                    actionFlags.pointee = .offlineUnitRenderAction_Complete
-                    break
-                }
+            // The render thread never waits for synthesis or cancellation.
+            guard self.stateLock.try() else { return noErr }
+            defer { self.stateLock.unlock() }
+            if let buffer = self.buffer, let source = buffer.floatChannelData?[0] {
+                let count = min(Int(frameCount), Int(buffer.frameLength) - self.frame)
+                destination.assumingMemoryBound(to: Float.self).update(from: source + self.frame, count: count)
+                self.frame += count
+                if self.frame == buffer.frameLength { flags.pointee.insert(.offlineUnitRenderAction_Complete) }
+            } else if !self.synthesizing {
+                flags.pointee.insert(.offlineUnitRenderAction_Complete)
             }
             return noErr
         }
     }
 
-    /// Model directory — MUST use App Group container so both the host app and
-    /// the AudioUnit extension (running under speechsynthesisd) can access it.
-    private var sharedModelsDirectory: URL {
-        // Primary: App Group container — accessible by both host app and .appex
-        if let containerURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupIdentifier) {
-            let modelsURL = containerURL.appendingPathComponent("models")
-            if FileManager.default.fileExists(atPath: modelsURL.path) {
-                return modelsURL
-            }
-            // Even if the dir doesn't exist yet, return it — write will create it
-            return modelsURL
-        }
-        // Fallback (will only work in host app, not extension)
-        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-            .appendingPathComponent("VoiceGarden/models")
-    }
-
-    private let groupDefaults = UserDefaults(suiteName: "group.org.voicegarden.mac")
-
-    /// Reads BCP-47 language tag from model's .onnx.json sidecar file or falls back to BCP-47 alias resolution
-    private func extractLanguageTag(from id: String) -> String {
-        let cleanID = id.replacingOccurrences(of: "org.voicegarden.mac.voice.", with: "")
-                        .replacingOccurrences(of: "org.voicegarden.voice.", with: "")
-                        .replacingOccurrences(of: "cloud-", with: "")
-
-        let fm = FileManager.default
-        let appSupportModels = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-            .appendingPathComponent("VoiceGarden/models").path
-
-        for baseDir in ["/tmp/VoiceGarden/models", appSupportModels, "/Users/Shared/VoiceGarden/models"] {
-            let jsonPath = "\(baseDir)/\(cleanID).onnx.json"
-            if fm.fileExists(atPath: jsonPath),
-               let jsonData = try? Data(contentsOf: URL(fileURLWithPath: jsonPath)),
-               let jsonDict = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any] {
-                // 1. Read language.code from .onnx.json sidecar
-                if let langObj = jsonDict["language"] as? [String: Any],
-                   let code = langObj["code"] as? String, !code.isEmpty {
-                    let formatted = code.replacingOccurrences(of: "_", with: "-")
-                    let parts = formatted.components(separatedBy: "-")
-                    if parts.count >= 2 {
-                        return "\(parts[0].lowercased())-\(parts[1].uppercased())"
-                    }
-                    return formatted
-                }
-                // 2. Read espeak.voice from .onnx.json sidecar
-                if let espeakObj = jsonDict["espeak"] as? [String: Any],
-                   let voice = espeakObj["voice"] as? String, !voice.isEmpty {
-                    let formatted = voice.replacingOccurrences(of: "_", with: "-")
-                    let parts = formatted.components(separatedBy: "-")
-                    if parts.count >= 2 {
-                        return "\(parts[0].lowercased())-\(parts[1].uppercased())"
-                    }
-                    return formatted
-                }
-            }
-        }
-
-        // Fallback string parsing for cloud voices or missing sidecars
-        let components = cleanID.components(separatedBy: "-")
-        if components.count >= 2 {
-            let candidate = (components[0] + "-" + components[1]).replacingOccurrences(of: "_", with: "-")
-            let parts = candidate.components(separatedBy: "-")
-            if parts.count >= 2 && parts[0].count == 2 && parts[1].count == 2 {
-                return "\(parts[0].lowercased())-\(parts[1].uppercased())"
-            }
-        }
-        if components.count >= 1 {
-            let first = components[0].replacingOccurrences(of: "_", with: "-")
-            if first.count == 2 {
-                return "\(first.lowercased())-\(first.uppercased())"
-            }
-        }
-        return "en-US"
-    }
-
-    /// List of user-registered VoiceGarden voices visible to macOS accessibility.
-    /// MUST be pure synchronous in-memory — axassetsd calls this via XPC on a work queue.
-    /// Any file I/O or async operation here causes a CheckedContinuation crash in axassetsd.
     public override var speechVoices: [AVSpeechSynthesisProviderVoice] {
         get {
-            // Read voice IDs from App Group shared defaults — pure in-memory, zero I/O
-            let voiceIDs = (groupDefaults?.array(forKey: "voices") as? [String]) ?? []
-            guard !voiceIDs.isEmpty else { return [] }
-
-            // Lang tags are stored at registration time as "voiceID|langTag" or plain "voiceID"
-            // This avoids any file I/O inside this getter
-            return voiceIDs.compactMap { entry in
-                let parts = entry.split(separator: "|", maxSplits: 1)
-                let voiceID: String
-                let langTag: String
-                if parts.count == 2 {
-                    voiceID = String(parts[0])
-                    langTag = String(parts[1])
-                } else {
-                    voiceID = entry
-                    langTag = "en-US" // safe fallback
-                }
-
-                let cleanID = voiceID
-                    .replacingOccurrences(of: "org.voicegarden.mac.voice.", with: "")
-                    .replacingOccurrences(of: "org.voicegarden.voice.", with: "")
-                guard !cleanID.isEmpty else { return nil }
-
-                let nameParts = cleanID.components(separatedBy: "-")
-                let friendlyName: String
-                if nameParts.count >= 3 {
-                    friendlyName = "\(nameParts[1].capitalized) (\(nameParts[2]))"
-                } else if nameParts.count >= 2 {
-                    friendlyName = nameParts[1].capitalized
-                } else {
-                    friendlyName = cleanID.capitalized
-                }
-
-                return AVSpeechSynthesisProviderVoice(
-                    name: "VoiceGarden \(friendlyName)",
-                    identifier: "org.voicegarden.mac.voice.\(cleanID)",
-                    primaryLanguages: [langTag],
-                    supportedLanguages: [langTag]
-                )
+            // XPC enumeration reads only stored registration metadata and switches.
+            let enabled = VoiceGardenStorage.enabledEngines
+            return VoiceGardenStorage.registrations.compactMap { registration in
+                let voice = registration.voice
+                guard voice.canRegister, enabled.contains(voice.engine) else { return nil }
+                return AVSpeechSynthesisProviderVoice(name: "VoiceGarden \(voice.name)",
+                    identifier: VoiceGardenStorage.voicePrefix + registration.id,
+                    primaryLanguages: Array(voice.languageTags.prefix(1)), supportedLanguages: voice.languageTags)
             }
         }
-        set { }
+        set {}
     }
 
-    /// Handle a synthesis request from AVSpeechSynthesizer / VoiceOver / macOS.
     public override func synthesizeSpeechRequest(_ request: AVSpeechSynthesisProviderRequest) {
-        self.isCancelled = false
-        self.currentPCMBuffer = nil
-        self.framePosition = 0
+        let id = UUID()
+        let previous = stateLock.withLock {
+            let previous = engine
+            requestID = id
+            engine = nil
+            buffer = nil
+            frame = 0
+            synthesizing = true
+            return previous
+        }
+        previous?.stop()
 
-        let voiceID = request.voice.identifier
-        let text = request.ssmlRepresentation
-
-        // Resolve ONNX model path from the App Group container
-        let cleanID = voiceID
-            .replacingOccurrences(of: "org.voicegarden.mac.voice.", with: "")
-            .replacingOccurrences(of: "org.voicegarden.voice.", with: "")
-        let modelPath = sharedModelsDirectory.appendingPathComponent("\(cleanID).onnx").path
-
-        NSLog("[VoiceGardenAudioUnit] synthesizeSpeechRequest: voice=%@ modelPath=%@", cleanID, modelPath)
-
-        guard FileManager.default.fileExists(atPath: modelPath) else {
-            NSLog("[VoiceGardenAudioUnit] ERROR: Model not found at %@", modelPath)
-            // Signal completion immediately so the system doesn't hang
-            speechSynthesisOutputMetadataBlock?([], request)
+        let identifier = request.voice.identifier
+        let registration = VoiceGardenStorage.registrations.first {
+            let raw = VoiceGardenStorage.voicePrefix + $0.id
+            return identifier == raw || identifier == "org.voicegarden.mac.AudioUnit." + raw
+        }
+        guard let voice = registration?.voice, voice.canRegister,
+              VoiceGardenStorage.enabledEngines.contains(voice.engine) else {
+            finish(id: id, request: request, buffer: nil, markers: [])
             return
         }
 
-        guard let engine = VoiceGardenEngine(modelPath: modelPath) else {
-            NSLog("[VoiceGardenAudioUnit] ERROR: Failed to load engine for %@", modelPath)
-            speechSynthesisOutputMetadataBlock?([], request)
-            return
-        }
-        self.currentEngine = engine
-
-        // Accumulate all PCM samples from floravox then hand off to render block
-        var allSamples: [Float] = []
-        var markers: [AVSpeechSynthesisMarker] = []
-
-        _ = engine.synthesize(
-            input: text,
-            isSSML: true,
-            options: VoiceGardenSynthesisOptions(rate: 1.0, pitch: 1.0, volume: 1.0),
-            audioHandler: { [weak self] pcmBuffer in
-                guard let self = self, !self.isCancelled else { return }
-                allSamples.append(contentsOf: pcmBuffer)
-            },
-            markerHandler: { [weak self] marker in
-                guard let self = self, !self.isCancelled else { return }
-                let sampleOffset = allSamples.count
-                let range = NSRange(location: Int(marker.char_offset), length: Int(marker.char_length))
-                markers.append(AVSpeechSynthesisMarker(
-                    markerType: .word,
-                    forTextRange: range,
-                    atByteSampleOffset: sampleOffset
-                ))
+        do {
+            let settings = try VoiceGardenStorage.synthesisSettings(for: voice)
+            let engine = try VoiceGardenEngine(engine: voice.engine, settings: settings)
+            let active = stateLock.withLock {
+                guard requestID == id else { return false }
+                self.engine = engine
+                return true
             }
-        )
-
-        guard !isCancelled, !allSamples.isEmpty else { return }
-
-        // Pack all samples into a single AVAudioPCMBuffer for the render block
-        let frameCount = AVAudioFrameCount(allSamples.count)
-        if let pcmBuffer = AVAudioPCMBuffer(pcmFormat: self.format, frameCapacity: frameCount) {
-            pcmBuffer.frameLength = frameCount
-            let channelData = pcmBuffer.floatChannelData![0]
-            for (i, sample) in allSamples.enumerated() {
-                channelData[i] = sample
+            guard active else { return }
+            let rate = outputBus.format.sampleRate
+            let audio = try engine.synthesize(request.ssmlRepresentation, voice: voice.voice)
+            let buffer = try audio.pcmBuffer(sampleRate: rate)
+            let markers = audio.markers.map {
+                AVSpeechSynthesisMarker(wordRange: $0.range,
+                    atByteSampleOffset: Int($0.start * rate) * MemoryLayout<Float>.size)
             }
-            self.currentPCMBuffer = pcmBuffer
-            self.framePosition = 0
-            NSLog("[VoiceGardenAudioUnit] Synthesis complete: %d frames ready for playback", frameCount)
-        }
-
-        // Deliver word markers to the system
-        if !markers.isEmpty {
-            speechSynthesisOutputMetadataBlock?(markers, request)
+            finish(id: id, request: request, buffer: buffer, markers: markers)
+        } catch {
+            NSLog("[VoiceGardenAudioUnit] Synthesis failed for %@: %@", identifier, error.localizedDescription)
+            finish(id: id, request: request, buffer: nil, markers: [])
         }
     }
 
-    /// Cancel active speech synthesis request immediately.
+    private func finish(id: UUID, request: AVSpeechSynthesisProviderRequest, buffer: AVAudioPCMBuffer?,
+                        markers: [AVSpeechSynthesisMarker]) {
+        let active = stateLock.withLock {
+            guard requestID == id else { return false }
+            self.buffer = buffer
+            engine = nil
+            synthesizing = false
+            return true
+        }
+        if active { speechSynthesisOutputMetadataBlock?(markers, request) }
+    }
+
     public override func cancelSpeechRequest() {
-        self.isCancelled = true
-        self.currentEngine = nil
+        let active = stateLock.withLock {
+            let active = engine
+            requestID = UUID()
+            engine = nil
+            buffer = nil
+            frame = 0
+            synthesizing = false
+            return active
+        }
+        active?.stop()
     }
 }
