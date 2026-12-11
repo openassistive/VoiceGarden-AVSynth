@@ -10,10 +10,12 @@ use rust_tts_wrapper::{
     factory,
     omnivoice_local_engine::{OmniVoiceLocalEngine, OmniVoiceLocalParams},
     pocket::{PocketConfig, PocketTtsEngine},
+    SherpaOnnxEngine,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
+    cell::Cell,
     collections::HashMap,
     ffi::{c_char, c_void, CStr, CString},
     path::Path,
@@ -24,7 +26,18 @@ type Audio = extern "C" fn(*const u8, usize, u32, *mut c_void);
 type Boundary = extern "C" fn(*const c_char, f32, f32, *mut c_void);
 enum Engine {
     Speech(Arc<dyn TtsEngine>),
+    Sherpa(Box<SherpaOnnxEngine>),
     GoogleClone(google_clone::GoogleClone),
+}
+
+impl Engine {
+    fn speech(&self) -> Option<&dyn TtsEngine> {
+        match self {
+            Self::Speech(engine) => Some(engine.as_ref()),
+            Self::Sherpa(engine) => Some(engine.as_ref()),
+            Self::GoogleClone(_) => None,
+        }
+    }
 }
 
 fn read<'a>(ptr: *const c_char) -> &'a str {
@@ -218,6 +231,7 @@ extern "C" fn vg_engine_create(
             ("google", Some(language)) => {
                 Engine::GoogleClone(google_clone::GoogleClone::new(&fields, language)?)
             }
+            ("sherpaonnx", _) => Engine::Sherpa(Box::new(SherpaOnnxEngine::new(credentials))),
             _ => Engine::Speech(create(id, credentials)?),
         };
         // Swift initializes and passes a writable out-pointer.
@@ -238,7 +252,7 @@ extern "C" fn vg_engine_free(engine: *mut Engine) {
 #[no_mangle]
 extern "C" fn vg_engine_stop(engine: *const Engine) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        if let Engine::Speech(engine) = unsafe { &*engine } {
+        if let Some(engine) = unsafe { &*engine }.speech() {
             let _ = engine.stop();
         }
     }));
@@ -247,7 +261,7 @@ extern "C" fn vg_engine_stop(engine: *const Engine) {
 #[no_mangle]
 extern "C" fn vg_engine_voices(engine: *const Engine) -> *mut c_char {
     ffi_json(|| {
-        let Engine::Speech(engine) = (unsafe { &*engine }) else {
+        let Some(engine) = unsafe { &*engine }.speech() else {
             return Ok(json!([]));
         };
         let voices = engine.get_voices().map_err(|e| e.to_string())?;
@@ -275,6 +289,39 @@ extern "C" fn vg_engine_synthesize(
         let voice = Some(read(voice)).filter(|voice| !voice.is_empty());
         let engine = match unsafe { &*engine } {
             Engine::Speech(engine) => engine,
+            Engine::Sherpa(engine) => {
+                let sample_rate = engine.loaded_sample_rate();
+                if sample_rate <= 0 {
+                    let wav = engine
+                        .synth_to_wav(text, voice, rate, pitch, volume)
+                        .map_err(|e| e.to_string())?;
+                    audio(wav.as_ptr(), wav.len(), 0, context);
+                    return Ok(Value::Null);
+                }
+
+                // Sherpa interleaves PCM16 mono and word events. The audio
+                // cursor is already in playback time, including changes in rate.
+                let delivered = Cell::new(0);
+                engine
+                    .speak_sync(
+                        text,
+                        voice,
+                        rate,
+                        pitch,
+                        volume,
+                        Some(&mut |bytes| {
+                            audio(bytes.as_ptr(), bytes.len(), sample_rate as u32, context);
+                            delivered.set(delivered.get() + bytes.len() / 2);
+                        }),
+                        Some(&mut |word, _, _, _, _, _| {
+                            let start = delivered.get() as f32 / sample_rate as f32;
+                            emit_boundary(boundary, word, start, start, context);
+                        }),
+                        None,
+                    )
+                    .map_err(|e| e.to_string())?;
+                return Ok(Value::Null);
+            }
             Engine::GoogleClone(engine) => {
                 let wav =
                     engine.speak(text, voice.ok_or("Choose a cloned Google voice.")?, rate)?;
