@@ -27,6 +27,10 @@ To recover an existing Piper voice, install the corresponding variant in Voice S
 
 If macOS or an AAC app filters out a voice by language, open **Voice Store → System Voices** and turn on **Add English (US) compatibility entry** for that voice. The additional entry uses the same voice model and pronunciation.
 
+For Sherpa-ONNX, Qwen3, OmniVoice, and Phonon, start with Voice Store. It downloads the selected model and the assets its installer requires. **Advanced** holds manual model paths and optional tools for phoneme conversion, word alignment, and imported voice files.
+
+To use Phonon, enable it under **Voice Engines** and install a checkpoint from **Voice Store**. The 31M English checkpoint is Apache-2.0 and downloads without an account. The 40M checkpoints cover 15 languages and are licensed CC-BY-NC 4.0. Request access on the relevant [Gradium model page](https://huggingface.co/gradium), then save an approved token under **Voice Engines → Phonon → Credentials**. VoiceGarden stores the token in macOS Keychain. An existing `HF_TOKEN` environment setting also works when no token is saved. Downloads require a checksum pinned by the wrapper. Installed checkpoints synthesize offline.
+
 ## Checks
 
 ```sh

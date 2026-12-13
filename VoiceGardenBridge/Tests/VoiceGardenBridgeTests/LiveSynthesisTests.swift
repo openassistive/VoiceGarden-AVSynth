@@ -3,6 +3,25 @@ import XCTest
 @testable import VoiceGardenBridge
 
 final class LiveSynthesisTests: XCTestCase {
+    func testInstalledPhononEnglishRenders() throws {
+        guard ProcessInfo.processInfo.environment["VOICEGARDEN_TEST_PHONON"] == "1",
+              ProcessInfo.processInfo.environment["VOICEGARDEN_DATA_DIR"] != nil else {
+            throw XCTSkip("Enable the Phonon download smoke test with isolated model storage.")
+        }
+        let catalog = try VoiceGardenRuntime.models().filter { $0.engine == "phonon" }
+        XCTAssertEqual(catalog.filter { $0.id.hasPrefix("phonon-40m-") }.count, 15)
+        let model = try XCTUnwrap(catalog.first { $0.id == "phonon-31m-en" })
+        if !model.installed {
+            try VoiceGardenRuntime.install(model, progress: { _, _ in }, cancelled: { false })
+        }
+        let voice = try XCTUnwrap(VoiceGardenRuntime.installedVoices(for: model).first)
+        XCTAssertTrue(voice.canRegister)
+        let engine = try VoiceGardenEngine(engine: voice.engine,
+            settings: VoiceGardenStorage.synthesisSettings(for: voice))
+        let audio = try engine.synthesize("This is a Phonon voice.", voice: voice.voice)
+        XCTAssertTrue(audio.samples.contains { abs($0) > 0.01 })
+    }
+
     // Use an isolated data directory. The wrapper fetches the model and any
     // required pronunciation bundle using its published registry.
     func testInstallAndSynthesizeSherpa() throws {

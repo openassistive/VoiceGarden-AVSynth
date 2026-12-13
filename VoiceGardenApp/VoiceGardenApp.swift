@@ -25,5 +25,6 @@ struct VoiceGardenApp: App {
             .task { await store.reloadModels() }
         }
         .windowStyle(.titleBar)
+        .defaultSize(width: 960, height: 620)
     }
 }

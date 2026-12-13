@@ -41,12 +41,12 @@ private struct EngineSettingsView: View {
     let engine: EngineSetup
     let browse: (String) -> Void
     @State private var values: [String: String] = [:]
+    @State private var huggingFaceToken = ""
     @State private var status = ""
     @State private var working = false
 
-    private var downloadableGGUF: Bool { ["qwen3-local", "omnivoice-local"].contains(engine.id) }
-    private var manualKeys: Set<String> {
-        engine.id == "qwen3-local" ? ["modelsDir"] : ["modelPath", "codecPath"]
+    private var usesVoiceStore: Bool {
+        ["sherpaonnx", "qwen3-local", "omnivoice-local", "phonon"].contains(engine.id)
     }
 
     var body: some View {
@@ -66,33 +66,27 @@ private struct EngineSettingsView: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            if engine.id == "phonon" {
+                Section("Credentials") {
+                    SecureField("Hugging Face access token", text: $huggingFaceToken)
+                    Text(store.phononTokenSaved ? "Token saved in Keychain." : "Required only for gated Phonon downloads.")
+                        .foregroundStyle(.secondary)
+                    HStack {
+                        Button("Save Token") { Task { await savePhononCredential(huggingFaceToken) } }
+                            .disabled(huggingFaceToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        if store.phononTokenSaved {
+                            Button("Remove Token") { Task { await savePhononCredential(nil) } }
+                        }
+                    }
+                    .disabled(working || store.modelOperation != nil)
+                }
+            }
             if !engine.fields.isEmpty {
                 Section("Settings") {
-                    if downloadableGGUF {
-                        DisclosureGroup("Use existing model files") {
-                            ForEach(engine.fields.filter { manualKeys.contains($0.key) }) { field in
-                                fieldControl(field)
-                            }
-                        }
-                    }
-                    ForEach(engine.fields.filter { !downloadableGGUF || !manualKeys.contains($0.key) }) { field in
-                        fieldControl(field)
-                        if let help = field.helpText { Text(help).font(.caption).foregroundStyle(.secondary) }
-                    }
-                    if engine.id == "google" {
-                        SecureField("OAuth access token (Instant Custom Voice)", text: Binding(
-                            get: { values["accessToken"] ?? "" }, set: { values["accessToken"] = $0 }
-                        ))
-                    }
-                    HStack {
-                        Button("Save") { save() }
-                            .buttonStyle(.borderedProminent)
-                        if engine.capabilities.requiresInternet {
-                            Button("Verify Credentials") {
-                                Task { await verify() }
-                            }
-                            .disabled(working)
-                        }
+                    if usesVoiceStore {
+                        DisclosureGroup("Advanced") { engineFields }
+                    } else {
+                        engineFields
                     }
                 }
             }
@@ -104,9 +98,30 @@ private struct EngineSettingsView: View {
     }
 
     @ViewBuilder
+    private var engineFields: some View {
+        ForEach(engine.fields) { field in
+            fieldControl(field)
+            if let help = field.helpText { Text(help).font(.caption).foregroundStyle(.secondary) }
+        }
+        if engine.id == "google" {
+            SecureField("OAuth access token (Instant Custom Voice)", text: Binding(
+                get: { values["accessToken"] ?? "" }, set: { values["accessToken"] = $0 }
+            ))
+        }
+        HStack {
+            Button("Save") { save() }
+                .buttonStyle(.borderedProminent)
+            if engine.capabilities.requiresInternet {
+                Button("Verify Credentials") { Task { await verify() } }
+                    .disabled(working)
+            }
+        }
+    }
+
+    @ViewBuilder
     private func fieldControl(_ field: EngineSetup.Field) -> some View {
         let value = Binding(get: { values[field.key] ?? "" }, set: { values[field.key] = $0 })
-        let label = field.required && !downloadableGGUF ? "\(field.label) *" : field.label
+        let label = field.required && !usesVoiceStore ? "\(field.label) *" : field.label
         switch field.kind {
         case "secret":
             SecureField(label, text: value)
@@ -136,6 +151,19 @@ private struct EngineSettingsView: View {
         let cleaned = values.mapValues { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         store.saveSettings(cleaned, engine: engine)
         status = "Settings saved."
+    }
+
+    private func savePhononCredential(_ token: String?) async {
+        guard !working, store.modelOperation == nil else { return }
+        working = true
+        defer { working = false }
+        do {
+            try await store.savePhononToken(token?.trimmingCharacters(in: .whitespacesAndNewlines))
+            huggingFaceToken = ""
+            status = token == nil ? "Saved token removed." : "Token saved."
+        } catch {
+            status = error.localizedDescription
+        }
     }
 
     private func verify() async {

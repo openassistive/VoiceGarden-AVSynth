@@ -70,7 +70,7 @@ public struct Voice: Codable, Identifiable, Hashable, Sendable {
     }
 
     public var canRegister: Bool {
-        ["sherpaonnx", "qwen3-local", "omnivoice-local", "pocket"].contains(engine)
+        ["sherpaonnx", "qwen3-local", "omnivoice-local", "pocket", "phonon"].contains(engine)
     }
 
     public func renamed(to name: String) -> Voice {
@@ -174,7 +174,7 @@ public struct LocalModel: Decodable, Identifiable, Sendable {
     }
 
     public var canInstall: Bool {
-        isReadyForSpeech || ["needs_download", "needs_bundle"].contains(availability)
+        isReadyForSpeech || (engine == "phonon" && reason == "gated") || ["needs_download", "needs_bundle"].contains(availability)
             || (modelType == "zipvoice" && missing == ["vocoder"])
     }
 
@@ -204,6 +204,8 @@ public enum VoiceGardenRuntime {
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         var models: [LocalModel] = try wrapperJSON(tts_models_json(nil), decoder: decoder)
         if let qwen: LocalModel = try nativeJSON(vg_qwen_model(), decoder: decoder) {
+            // Keep the existing macOS install path and downloaded GGUFs.
+            models.removeAll { $0.engine == qwen.engine }
             models.append(qwen)
         }
         let details: [String: LocalModel.Details] = try nativeJSON(vg_model_details()) ?? [:]

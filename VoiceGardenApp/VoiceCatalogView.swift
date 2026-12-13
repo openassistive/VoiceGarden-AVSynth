@@ -256,6 +256,9 @@ struct VoiceCatalogView: View {
     }
 
     private func modelStatus(_ model: LocalModel) -> String {
+        if model.engine == "phonon", model.reason == "gated:no-token" {
+            return "Request access on Hugging Face, then save your token in Phonon credentials."
+        }
         if let reason = model.reason { return reason.replacingOccurrences(of: "_", with: " ").capitalized }
         if let missing = model.missing { return "Requires \(missing.joined(separator: ", "))" }
         return model.availability.replacingOccurrences(of: "_", with: " ").capitalized

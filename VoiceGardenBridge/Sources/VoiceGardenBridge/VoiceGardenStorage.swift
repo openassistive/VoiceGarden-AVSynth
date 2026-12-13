@@ -177,6 +177,9 @@ public enum VoiceGardenStorage {
         var values = settings(for: voice.engine)
         if let model = voice.model {
             values["modelId"] = model
+            if voice.engine == "phonon", values["language", default: ""].isEmpty {
+                values["language"] = voice.languages.first
+            }
             values.removeValue(forKey: "modelPath")
             if voice.engine == "omnivoice-local" { values.removeValue(forKey: "codecPath") }
             if voice.engine == "qwen3-local" { values.removeValue(forKey: "modelsDir") }

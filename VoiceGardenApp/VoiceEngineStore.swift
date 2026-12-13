@@ -1,4 +1,5 @@
 import AVFoundation
+import Security
 import SwiftUI
 import VoiceGardenBridge
 
@@ -16,6 +17,8 @@ final class VoiceEngineStore: ObservableObject {
     @Published private(set) var modelStatus = ""
     @Published private(set) var systemVoiceIdentifiers: Set<String> = []
     @Published private(set) var checkingSystemVoices = false
+    @Published private(set) var phononTokenSaved = false
+    private let launchHuggingFaceToken = ProcessInfo.processInfo.environment["HF_TOKEN"]
     private var cancellation: InstallCancellation?
     private var systemQueryInFlight = false
     private var systemRefresh: Task<Void, Never>?
@@ -34,6 +37,25 @@ final class VoiceEngineStore: ObservableObject {
         } catch {
             engines = []
             setupError = error.localizedDescription
+        }
+        if let token = try? PhononCredential.read() {
+            applyPhononToken(token)
+        }
+    }
+
+    func savePhononToken(_ token: String?) async throws {
+        try PhononCredential.write(token)
+        applyPhononToken(token)
+        await reloadModels()
+    }
+
+    private func applyPhononToken(_ token: String?) {
+        phononTokenSaved = token != nil
+        // The wrapper reads this process's environment for gated downloads.
+        if let value = token ?? launchHuggingFaceToken {
+            setenv("HF_TOKEN", value, 1)
+        } else {
+            unsetenv("HF_TOKEN")
         }
     }
 
@@ -103,7 +125,7 @@ final class VoiceEngineStore: ObservableObject {
         let managed = models.filter { $0.engine == id && $0.installed }
         do {
             let voices = try await Task.detached(priority: .userInitiated) {
-                let installed = if id == "sherpaonnx" || id == "omnivoice-local" {
+                let installed = if id == "sherpaonnx" || id == "omnivoice-local" || id == "phonon" {
                     try VoiceGardenRuntime.installedVoices().compactMap { voice -> Voice? in
                         guard voice.engine == id,
                               let model = managed.first(where: { $0.id == voice.model }) else { return nil }
@@ -114,7 +136,7 @@ final class VoiceEngineStore: ObservableObject {
                     return try VoiceGardenRuntime.installedVoices(for: model)
                 }
                 let hasManualModel = !(credentials["modelPath"] ?? "").isEmpty
-                if (id == "sherpaonnx" && !hasManualModel) || !ready
+                if (["sherpaonnx", "phonon"].contains(id) && !hasManualModel) || !ready
                     || (id == "pocket" && (credentials["reference"] ?? "").isEmpty) { return installed }
                 let runtime = try VoiceGardenEngine(engine: id, settings: credentials)
                 return installed + (try runtime.voices(engine: id))
@@ -276,4 +298,48 @@ private final class InstallCancellation: @unchecked Sendable {
     private var cancelled = false
     var isCancelled: Bool { lock.withLock { cancelled } }
     func cancel() { lock.withLock { cancelled = true } }
+}
+
+private enum PhononCredential {
+    private static let query: [String: Any] = [
+        kSecClass as String: kSecClassGenericPassword,
+        kSecAttrService as String: "org.voicegarden.mac.phonon",
+        kSecAttrAccount as String: "hugging-face"
+    ]
+
+    static func read() throws -> String? {
+        var request = query
+        request[kSecReturnData as String] = true
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(request as CFDictionary, &result)
+        if status == errSecItemNotFound { return nil }
+        try check(status)
+        guard let data = result as? Data, let token = String(data: data, encoding: .utf8) else {
+            throw VoiceGardenError("Could not read the Hugging Face token from Keychain.")
+        }
+        return token
+    }
+
+    static func write(_ token: String?) throws {
+        guard let token else {
+            let status = SecItemDelete(query as CFDictionary)
+            if status != errSecItemNotFound { try check(status) }
+            return
+        }
+
+        let value = [kSecValueData as String: Data(token.utf8)]
+        let status = SecItemUpdate(query as CFDictionary, value as CFDictionary)
+        if status == errSecItemNotFound {
+            try check(SecItemAdd(query.merging(value) { _, new in new } as CFDictionary, nil))
+        } else {
+            try check(status)
+        }
+    }
+
+    private static func check(_ status: OSStatus) throws {
+        guard status == errSecSuccess else {
+            let message = SecCopyErrorMessageString(status, nil) as String? ?? "Error \(status)"
+            throw VoiceGardenError("Could not access Keychain. \(message)")
+        }
+    }
 }

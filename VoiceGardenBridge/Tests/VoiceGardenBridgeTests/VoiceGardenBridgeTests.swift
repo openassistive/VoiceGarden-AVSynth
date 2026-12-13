@@ -22,6 +22,7 @@ final class VoiceGardenBridgeTests: XCTestCase {
         XCTAssertTrue(models.contains { $0.engine == "sherpaonnx" && $0.id == "piper-de_DE-thorsten-medium" })
         XCTAssertTrue(models.contains { $0.engine == "omnivoice-local" && $0.supportsReferenceCloning })
         XCTAssertTrue(models.contains { $0.engine == "qwen3-local" && $0.supportsReferenceCloning && $0.canInstall })
+        XCTAssertEqual(models.filter { $0.engine == "qwen3-local" }.count, 1)
         XCTAssertTrue(models.contains { $0.modelType == "pocket" && $0.engine == "sherpaonnx" && $0.supportsReferenceCloning })
         XCTAssertFalse(models.contains { $0.id == "piper-de_DE-thorsten-medium" && $0.supportsReferenceCloning })
         XCTAssertFalse(models.contains { $0.engine == "floravox" })
