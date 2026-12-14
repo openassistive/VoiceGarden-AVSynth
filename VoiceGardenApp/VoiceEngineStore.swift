@@ -1,4 +1,5 @@
 import AVFoundation
+import Network
 import Security
 import SwiftUI
 import VoiceGardenBridge
@@ -13,8 +14,8 @@ final class VoiceEngineStore: ObservableObject {
     @Published private(set) var errors: [String: String] = [:]
     @Published private(set) var models: [LocalModel] = []
     @Published private(set) var modelOperation: String?
-    @Published private(set) var modelProgress: Double?
     @Published private(set) var modelStatus = ""
+    let downloadProgress = ModelDownloadProgress()
     @Published private(set) var systemVoiceIdentifiers: Set<String> = []
     @Published private(set) var checkingSystemVoices = false
     @Published private(set) var phononTokenSaved = false
@@ -149,8 +150,10 @@ final class VoiceEngineStore: ObservableObject {
 
     func reloadModels() async {
         do {
-            models = try await Task.detached(priority: .userInitiated) { try VoiceGardenRuntime.models() }.value
-                .sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
+            models = try await Task.detached(priority: .userInitiated) {
+                try VoiceGardenRuntime.models()
+                    .sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
+            }.value
             if VoiceGardenStorage.updateRegistrationNames(using: models) { refreshSystemVoices() }
         } catch { modelStatus = error.localizedDescription }
     }
@@ -167,22 +170,17 @@ final class VoiceEngineStore: ObservableObject {
     private func install(_ model: LocalModel, forSystemSpeech: Bool, voiceID: String?) async {
         guard modelOperation == nil else { return }
         let signal = InstallCancellation()
+        let displayName = model.displayName
         modelOperation = model.id
-        modelStatus = "Installing \(model.displayName)…"
-        defer { modelOperation = nil; modelProgress = nil; cancellation = nil }
+        modelStatus = ""
+        defer { modelOperation = nil; downloadProgress.state = nil; cancellation = nil }
         do {
             if !model.installed || model.updateAvailable || !model.isReadyForSpeech {
                 cancellation = signal
-                try await Task.detached(priority: .userInitiated) {
-                    try VoiceGardenRuntime.install(model, progress: { fraction, stage in
-                        Task { @MainActor in
-                            guard self.cancellation === signal else { return }
-                            self.modelProgress = fraction
-                            self.modelStatus = "\(model.displayName) · \(stage.capitalized)"
-                        }
-                    }, cancelled: { signal.isCancelled })
-                }.value
+                downloadProgress.state = .init(name: displayName, sizeMB: model.filesizeMb, phase: "Preparing download…")
+                try await downloadModel(model, signal: signal)
                 cancellation = nil
+                downloadProgress.update(phase: "Finishing installation…", canCancel: false)
             }
             await reloadModels()
             if forSystemSpeech {
@@ -208,15 +206,55 @@ final class VoiceEngineStore: ObservableObject {
             }
         } catch {
             cancellation = nil
+            downloadProgress.update(phase: "Refreshing voice catalog…", canCancel: false)
             await reloadModels()
             modelStatus = signal.isCancelled ? "Download cancelled. Install again to resume." : error.localizedDescription
         }
         await loadVoices(model.engine, reload: true)
     }
 
-    var canCancelInstall: Bool { cancellation != nil }
+    func cancelInstall() {
+        guard let cancellation else { return }
+        cancellation.cancel()
+        downloadProgress.update(phase: "Cancelling…", canCancel: false)
+    }
 
-    func cancelInstall() { cancellation?.cancel() }
+    private func downloadModel(_ model: LocalModel, signal: InstallCancellation) async throws {
+        let monitor = NWPathMonitor()
+        monitor.start(queue: DispatchQueue(label: "org.voicegarden.download-connectivity", qos: .utility))
+        defer { monitor.cancel() }
+        for attempt in 0...5 {
+            guard !signal.isCancelled else { throw CancellationError() }
+            do {
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                    modelDownloadQueue.async {
+                        continuation.resume(with: Result {
+                            try VoiceGardenRuntime.install(model, progress: { fraction, stage in
+                                guard signal.shouldReport(stage: stage) else { return }
+                                Task { @MainActor in
+                                    guard self.cancellation === signal, !signal.isCancelled else { return }
+                                    self.downloadProgress.report(fraction: fraction, stage: stage)
+                                }
+                            }, cancelled: { signal.isCancelled })
+                        })
+                    }
+                }
+                return
+            } catch let error as VoiceGardenError where error.isRetryableDownload && attempt < 5 {
+                let deadline = ContinuousClock.now.advanced(by: .seconds(2 << attempt))
+                while true {
+                    guard !signal.isCancelled else { throw CancellationError() }
+                    let offline = monitor.currentPath.status == .unsatisfied
+                    if !offline && ContinuousClock.now >= deadline { break }
+                    let message = offline ? "Offline. Waiting to resume…"
+                        : "Reconnecting · retry \(attempt + 1) of 5"
+                    downloadProgress.update(phase: message)
+                    try await Task.sleep(for: .seconds(1))
+                }
+                signal.resetProgress()
+            }
+        }
+    }
 
     func uninstall(_ model: LocalModel) async {
         guard modelOperation == nil else { return }
@@ -293,11 +331,64 @@ final class VoiceEngineStore: ObservableObject {
     }
 }
 
+@MainActor
+final class ModelDownloadProgress: ObservableObject {
+    struct State: Equatable {
+        let name: String
+        let sizeMB: Double
+        var phase: String
+        var fraction: Double?
+        var canCancel = true
+    }
+
+    @Published var state: State?
+
+    func update(phase: String, canCancel: Bool = true) {
+        guard var current = state else { return }
+        current.phase = phase
+        current.canCancel = canCancel
+        if current != state { state = current }
+    }
+
+    func report(fraction: Double, stage: String) {
+        guard var current = state, fraction.isFinite, current.canCancel else { return }
+        current.fraction = min(max(fraction, 0), 1)
+        current.phase = switch stage {
+        case "download": "Downloading model files…"
+        case "verify": "Verifying model files…"
+        case "extract": "Unpacking model files…"
+        case "retrying": "Retrying download…"
+        case "done": "Finishing installation…"
+        default: stage.replacingOccurrences(of: "_", with: " ").capitalized
+        }
+        if current != state { state = current }
+    }
+}
+
+private let modelDownloadQueue = DispatchQueue(label: "org.voicegarden.model-download", qos: .utility)
+
 private final class InstallCancellation: @unchecked Sendable {
     private let lock = NSLock()
     private var cancelled = false
+    private var lastStage: String?
+    private var lastReport: ContinuousClock.Instant?
+
     var isCancelled: Bool { lock.withLock { cancelled } }
     func cancel() { lock.withLock { cancelled = true } }
+
+    func resetProgress() { lock.withLock { lastReport = nil } }
+
+    func shouldReport(stage: String, now: ContinuousClock.Instant = .now) -> Bool {
+        lock.withLock {
+            guard !cancelled else { return false }
+            if lastStage == stage, let lastReport, now - lastReport < .milliseconds(200) {
+                return false
+            }
+            lastStage = stage
+            lastReport = now
+            return true
+        }
+    }
 }
 
 private enum PhononCredential {

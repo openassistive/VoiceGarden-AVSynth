@@ -185,6 +185,11 @@ struct VoiceCloningView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(!canSubmit)
+                    if let submitBlocker, !busy {
+                        Text(submitBlocker)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 if recording.requestingPermission { ProgressView("Requesting microphone access…").controlSize(.small) }
                 if let message = recording.error { Text(message).foregroundStyle(.secondary) }
@@ -243,16 +248,33 @@ struct VoiceCloningView: View {
         }
     }
 
-    private var canSubmit: Bool {
-        !busy && recording.active == nil && !recording.requestingPermission
-            && !engine.isEmpty && permitted && sample != nil
-            && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && modelReady
-            && (!requiresTranscript || !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            && (!["azure", "google"].contains(engine) || (consent != nil && consentRecording != nil && !project.isEmpty
-                && (consent?.metadataKeys ?? []).allSatisfy {
-                    ["locale", "language_code"].contains($0) || !(consentMetadata[$0] ?? "").isEmpty
-                }))
+    private var canSubmit: Bool { submitBlocker == nil }
+
+    private var submitBlocker: String? {
+        if busy { return "Creating voice…" }
+        if recording.requestingPermission { return "Waiting for microphone access." }
+        if recording.active != nil { return "Stop recording to continue." }
+        if engine.isEmpty { return "Choose a voice engine." }
+        if let selectedModel, store.modelOperation == selectedModel.id {
+            return "Waiting for the model installation to finish."
+        }
+        if !modelReady { return "Install the selected model above." }
+        if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Enter a voice name." }
+        if sample == nil { return "Record or choose a reference recording." }
+        if requiresTranscript && transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return transcribing ? "Transcribing the reference recording…"
+                : "Enter the words spoken in the reference recording, or use Transcribe on Mac."
+        }
+        if !permitted { return "Confirm that you have permission to use this voice." }
+        if ["azure", "google"].contains(engine) {
+            guard let consent else { return "Waiting for the provider’s consent requirements." }
+            if consentRecording == nil { return "Record or choose a consent recording." }
+            if project.isEmpty { return "Enter the project ID." }
+            if consent.metadataKeys.contains(where: {
+                !["locale", "language_code"].contains($0) && (consentMetadata[$0] ?? "").isEmpty
+            }) { return "Complete the consent details above." }
+        }
+        return nil
     }
 
     @ViewBuilder

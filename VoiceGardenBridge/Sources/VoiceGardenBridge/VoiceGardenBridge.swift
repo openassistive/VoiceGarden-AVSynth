@@ -4,7 +4,12 @@ import VoiceGardenBridgeC
 
 public struct VoiceGardenError: LocalizedError {
     public let message: String
-    public init(_ message: String) { self.message = message }
+    public let isRetryableDownload: Bool
+
+    public init(_ message: String, isRetryableDownload: Bool = false) {
+        self.message = message
+        self.isRetryableDownload = isRetryableDownload
+    }
     public var errorDescription: String? { message }
 }
 
@@ -308,7 +313,7 @@ public enum VoiceGardenRuntime {
         let success = withExtendedLifetime(callbacks) {
             tts_model_install(model.engine, model.id, report, isCancelled, context)
         }
-        guard success else { throw wrapperError() }
+        guard success else { throw wrapperError(isDownload: true) }
     }
 
     public static func uninstall(_ model: LocalModel) throws {
@@ -324,10 +329,14 @@ public enum VoiceGardenRuntime {
         String(decoding: try JSONEncoder().encode(value), as: UTF8.self)
     }
 
-    private static func wrapperError(_ context: OpaquePointer? = nil) -> VoiceGardenError {
-        struct Detail: Decodable { let displayMessage: String }
+    private static func wrapperError(_ context: OpaquePointer? = nil, isDownload: Bool = false) -> VoiceGardenError {
+        struct Detail: Decodable {
+            let name: String?
+            let displayMessage: String
+        }
         if let detail: Detail = try? wrapperJSON(tts_get_last_error_detail_json(context), fallback: false) {
-            return VoiceGardenError(detail.displayMessage)
+            return VoiceGardenError(detail.displayMessage,
+                                    isRetryableDownload: isDownload && detail.name == "NetworkError")
         }
         return VoiceGardenError("The speech runtime could not complete the request.")
     }

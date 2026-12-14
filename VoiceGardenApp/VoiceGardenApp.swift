@@ -20,11 +20,54 @@ struct VoiceGardenApp: App {
                 PlaygroundView().tabItem { Label("Playground", systemImage: "waveform") }.tag("Playground")
                 VoiceCloningView().tabItem { Label("Cloning", systemImage: "person.wave.2") }.tag("Cloning")
             }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                ModelDownloadBanner(progress: store.downloadProgress, cancel: store.cancelInstall)
+            }
             .frame(minWidth: 720, minHeight: 510)
             .environmentObject(store)
             .task { await store.reloadModels() }
         }
         .windowStyle(.titleBar)
         .defaultSize(width: 960, height: 620)
+    }
+}
+
+private struct ModelDownloadBanner: View {
+    @ObservedObject var progress: ModelDownloadProgress
+    let cancel: () -> Void
+
+    var body: some View {
+        if let download = progress.state {
+            VStack(spacing: 0) {
+                Divider()
+                HStack(spacing: 16) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text(download.name).fontWeight(.medium).lineLimit(1)
+                            if download.sizeMB.isFinite, download.sizeMB > 0 {
+                                Text(ByteCountFormatter.string(fromByteCount: Int64(download.sizeMB * 1_000_000),
+                                                               countStyle: .file))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if let fraction = download.fraction {
+                                Text(fraction, format: .percent.precision(.fractionLength(0)))
+                                    .monospacedDigit()
+                            }
+                        }
+                        if let fraction = download.fraction {
+                            ProgressView(value: fraction).accessibilityLabel("Installation progress")
+                        } else {
+                            ProgressView().progressViewStyle(.linear).accessibilityLabel("Preparing installation")
+                        }
+                        Text(download.phase).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Button("Cancel Download", action: cancel)
+                        .disabled(!download.canCancel)
+                }
+                .padding(12)
+            }
+            .background(.bar)
+        }
     }
 }

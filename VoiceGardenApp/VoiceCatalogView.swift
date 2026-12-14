@@ -307,11 +307,7 @@ struct ModelInstallControl: View {
 
     var body: some View {
         if store.modelOperation == model.id {
-            if let progress = store.modelProgress {
-                ProgressView(value: progress).frame(width: 90)
-                    .accessibilityLabel("Installing \(model.displayName)")
-            } else { ProgressView().controlSize(.small) }
-            if store.canCancelInstall { Button("Cancel") { store.cancelInstall() } }
+            Text("In progress").foregroundStyle(.secondary)
         } else if model.updateAvailable || (!model.installed && model.canInstall) {
             Button(model.updateAvailable ? "Update" : "Install") { Task { await store.install(model) } }
                 .disabled(store.modelOperation != nil)
