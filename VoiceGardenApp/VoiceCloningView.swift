@@ -129,7 +129,7 @@ struct VoiceCloningView: View {
     var body: some View {
         Form {
             Section("Create a Voice") {
-                Picker("Engine", selection: $engine) {
+                Picker("Engine", selection: Binding(get: { engine }, set: selectEngine)) {
                     Text("Select an engine").tag("")
                     ForEach(choices) { Text($0.name).tag($0.id) }
                 }
@@ -358,35 +358,49 @@ struct VoiceCloningView: View {
         }
     }
 
-    private func loadEngine() async {
+    private func resetDraft() {
         recording.cancel()
-        engineLanguages = []
-        language = nil
+        name = ""
         transcriptJob = nil
+        transcript = ""
+        automaticTranscript = nil
         transcribing = false
         transcriptionError = nil
         recording.discard(.reference)
         recording.discard(.consent)
         permitted = false
         sample = nil
-        model = ""
-        consent = nil
         consentRecording = nil
         consentMetadata = [:]
         project = ""
+    }
+
+    private func selectEngine(_ id: String) {
+        guard engine != id else { return }
+        resetDraft()
+        engineLanguages = []
+        language = nil
+        model = ""
+        consent = nil
+        status = ""
+        engine = id
+    }
+
+    private func loadEngine() async {
         let id = engine
-        if ["qwen3-local", "omnivoice-local"].contains(id) {
+        if ["qwen3-local", "omnivoice-local"].contains(id), engineLanguages.isEmpty {
             do {
                 let available = try await Task.detached { try VoiceCloning.languageTags(engine: id) }.value
-                if engine == id { engineLanguages = available }
-            } catch { if engine == id { status = error.localizedDescription } }
+                if !Task.isCancelled, engine == id { engineLanguages = available }
+            } catch { if !Task.isCancelled, engine == id { status = error.localizedDescription } }
         }
-        guard ["azure", "google"].contains(id), let setup = store.engine(id) else { return }
+        guard !Task.isCancelled, consent == nil, ["azure", "google"].contains(id),
+              let setup = store.engine(id) else { return }
         let request = VoiceCloning.Request(action: "consent", engine: id, credentials: store.settings(setup))
         do {
             let spec = try await Task.detached { try VoiceCloning.request(request, as: VoiceCloning.Consent.self) }.value
-            if engine == id { consent = spec }
-        } catch { if engine == id { status = error.localizedDescription } }
+            if !Task.isCancelled, engine == id { consent = spec }
+        } catch { if !Task.isCancelled, engine == id { status = error.localizedDescription } }
     }
 
     private func create() async {
@@ -432,11 +446,7 @@ struct VoiceCloningView: View {
             }
             VoiceGardenStorage.saveClone(clone)
             store.refreshClones()
-            recording.discard(.reference)
-            recording.discard(.consent)
-            sample = nil
-            consentRecording = nil
-            permitted = false
+            resetDraft()
             status = clone.jobId == nil ? "Saved \(clone.name). Select it in Playground." : "Enrollment submitted."
         } catch { status = error.localizedDescription }
     }

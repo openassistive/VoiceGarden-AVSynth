@@ -85,7 +85,11 @@ struct PlaygroundView: View {
                 engineID = store.voiceEngines.first?.id ?? ""
             }
         }
-        .onDisappear { playback.stop() }
+        .onChange(of: voiceID) { playback.discardCachedEngine() }
+        .onDisappear {
+            playback.stop()
+            playback.discardCachedEngine()
+        }
     }
 
     private func chooseVoice() {
@@ -120,6 +124,12 @@ private final class PreviewPlayback: NSObject, ObservableObject, AVSpeechSynthes
     private var task: Task<Void, Never>?
     private var active = UUID()
     private var engine: VoiceGardenEngine?
+    private struct CachedEngine {
+        let voiceID: String
+        let settings: [String: String]
+        let runtime: VoiceGardenEngine
+    }
+    private var cachedEngine: CachedEngine?
 
     override init() {
         super.init()
@@ -147,15 +157,28 @@ private final class PreviewPlayback: NSObject, ObservableObject, AVSpeechSynthes
         task = Task { [self] in
             do {
                 let settings = try VoiceGardenStorage.synthesisSettings(for: voice)
-                let runtime = try await Task.detached(priority: .userInitiated) {
-                    try VoiceGardenEngine(engine: voice.engine, settings: settings)
-                }.value
+                let cached = cachedEngine
+                cachedEngine = nil
+                let runtime: VoiceGardenEngine
+                if let cached, cached.voiceID == voice.id, cached.settings == settings {
+                    runtime = cached.runtime
+                } else {
+                    if voice.engine == "omnivoice-local" { status = "Loading OmniVoice…" }
+                    runtime = try await Task.detached(priority: .userInitiated) {
+                        try VoiceGardenEngine(engine: voice.engine, settings: settings)
+                    }.value
+                }
                 guard id == active else { return }
+                status = "Synthesizing…"
                 engine = runtime
                 let audio = try await Task.detached(priority: .userInitiated) {
                     try runtime.synthesize(text, voice: voice.voice, options: options)
                 }.value
                 guard id == active else { return }
+                engine = nil
+                if voice.engine == "omnivoice-local" {
+                    cachedEngine = .init(voiceID: voice.id, settings: settings, runtime: runtime)
+                }
                 let buffer = try audio.pcmBuffer()
                 output.disconnectNodeOutput(player)
                 output.connect(player, to: output.mainMixerNode, format: buffer.format)
@@ -177,6 +200,8 @@ private final class PreviewPlayback: NSObject, ObservableObject, AVSpeechSynthes
             }
         }
     }
+
+    func discardCachedEngine() { cachedEngine = nil }
 
     func stop() {
         active = UUID()

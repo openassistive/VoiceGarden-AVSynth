@@ -1,6 +1,7 @@
 import AVFAudio
 import XCTest
 @testable import VoiceGardenBridge
+@testable import VoiceGardenAudioUnit
 
 final class LiveSynthesisTests: XCTestCase {
     func testInstalledPhononEnglishRenders() throws {
@@ -135,6 +136,38 @@ final class LiveSynthesisTests: XCTestCase {
             let audio = try clonedEngine.synthesize("Hello, this is a local clone.", voice: voice)
             XCTAssertGreaterThan(audio.samples.count, Int(audio.sampleRate / 2))
             XCTAssertGreaterThan(audio.samples.map(abs).max() ?? 0, 0.05)
+            if engine == "omnivoice-local" {
+                try verifyOmniVoiceProvider(model: model.id, reference: reference, transcript: phrase)
+            }
+        }
+    }
+
+    private func verifyOmniVoiceProvider(model: String, reference: URL, transcript: String) throws {
+        var clone = SavedClone(engine: "omnivoice-local", name: "OmniVoice system test", language: "en")
+        clone.model = model
+        clone.transcript = transcript
+        let folder = "clones/\(clone.id.uuidString)"
+        let copy = try VoiceGardenStorage.saveReferenceAudio(reference, subdirectory: folder)
+        clone.referenceAudio = "\(folder)/\(copy.lastPathComponent)"
+        VoiceGardenStorage.saveClone(clone)
+        defer { VoiceGardenStorage.removeClone(clone) }
+        let voice = try XCTUnwrap(clone.voice)
+        VoiceGardenStorage.register(voice)
+        let description = AudioComponentDescription(componentType: 0x61757370, componentSubType: 0x7667646e,
+            componentManufacturer: 0x5667646e, componentFlags: 0, componentFlagsMask: 0)
+        let unit = try VoiceGardenAudioUnit(componentDescription: description)
+        for text in ["Hello from system speech.", "Here is a second request."] {
+            let providerVoice = try XCTUnwrap(unit.speechVoices.first {
+                $0.identifier == VoiceGardenStorage.voicePrefix + voice.id
+            })
+            let finished = expectation(description: "OmniVoice finishes request")
+            unit.speechSynthesisOutputMetadataBlock = { output, _ in
+                XCTAssertFalse(output.isEmpty)
+                finished.fulfill()
+            }
+            unit.synthesizeSpeechRequest(.init(ssmlRepresentation: "<speak>\(text)</speak>", voice: providerVoice))
+            wait(for: [finished], timeout: 60)
+            unit.cancelSpeechRequest()
         }
     }
 

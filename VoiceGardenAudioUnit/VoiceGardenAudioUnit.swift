@@ -22,12 +22,33 @@ public final class VoiceGardenAudioUnit: AVSpeechSynthesisProviderAudioUnit {
     private var buses: AUAudioUnitBusArray!
     private var emptyBuses: AUAudioUnitBusArray!
     private let stateLock = NSLock()
+    private let synthesisQueue = DispatchQueue(label: "org.voicegarden.provider-synthesis", qos: .userInitiated)
     private var requestID = UUID()
     private var engine: VoiceGardenEngine?
     private var buffer: AVAudioPCMBuffer?
     private var frame = 0
     private var synthesizing = false
     private var renderScratch: AVAudioPCMBuffer?
+
+    private struct CachedOmniVoice {
+        let voiceID: String
+        let settings: [String: String]
+        let engine: VoiceGardenEngine
+    }
+
+    private let cacheLock = NSLock()
+    private var idleOmniVoice: CachedOmniVoice?
+
+    private func takeCachedEngine(for voice: Voice, settings: [String: String]) -> VoiceGardenEngine? {
+        let cached = cacheLock.withLock {
+            let cached = idleOmniVoice
+            idleOmniVoice = nil
+            return cached
+        }
+        guard voice.engine == "omnivoice-local", let cached,
+              cached.voiceID == voice.id, cached.settings == settings else { return nil }
+        return cached.engine
+    }
 
     @objc
     public override init(componentDescription: AudioComponentDescription,
@@ -81,7 +102,10 @@ public final class VoiceGardenAudioUnit: AVSpeechSynthesisProviderAudioUnit {
                 destination.assumingMemoryBound(to: Float.self).update(from: source + self.frame, count: count)
                 self.frame += count
                 if self.frame == buffer.frameLength { flags.pointee.insert(.offlineUnitRenderAction_Complete) }
-            } else if !self.synthesizing {
+            } else if self.synthesizing {
+                output[0].mDataByteSize = 0
+                flags.pointee.insert(.unitRenderAction_OutputIsSilence)
+            } else {
                 flags.pointee.insert(.offlineUnitRenderAction_Complete)
             }
             return noErr
@@ -129,10 +153,23 @@ public final class VoiceGardenAudioUnit: AVSpeechSynthesisProviderAudioUnit {
             return
         }
 
+        if voice.engine == "omnivoice-local" {
+            // A long synthesis must not hold the host's synchronous XPC request open.
+            synthesisQueue.async { [weak self] in
+                self?.synthesize(request, id: id, voice: voice)
+            }
+        } else {
+            synthesize(request, id: id, voice: voice)
+        }
+    }
+
+    private func synthesize(_ request: AVSpeechSynthesisProviderRequest, id: UUID, voice: Voice) {
+        guard stateLock.withLock({ requestID == id }) else { return }
         do {
             let plan = try ProviderSpeechRun.parse(request.ssmlRepresentation)
             let settings = try VoiceGardenStorage.synthesisSettings(for: voice)
-            let engine = try VoiceGardenEngine(engine: voice.engine, settings: settings)
+            let engine = try takeCachedEngine(for: voice, settings: settings)
+                ?? VoiceGardenEngine(engine: voice.engine, settings: settings)
             let active = stateLock.withLock {
                 guard requestID == id else { return false }
                 self.engine = engine
@@ -142,9 +179,11 @@ public final class VoiceGardenAudioUnit: AVSpeechSynthesisProviderAudioUnit {
             let result = try render(plan, with: engine, voice: voice.voice) {
                 self.stateLock.withLock { self.requestID == id }
             }
-            finish(id: id, request: request, buffer: result?.0, markers: result?.1 ?? [])
+            let cached = voice.engine == "omnivoice-local" && result != nil
+                ? CachedOmniVoice(voiceID: voice.id, settings: settings, engine: engine) : nil
+            finish(id: id, request: request, buffer: result?.0, markers: result?.1 ?? [], cached: cached)
         } catch {
-            NSLog("[VoiceGardenAudioUnit] Synthesis failed for %@: %@", identifier, error.localizedDescription)
+            NSLog("[VoiceGardenAudioUnit] Synthesis failed for %@: %@", request.voice.identifier, error.localizedDescription)
             finish(id: id, request: request, buffer: nil, markers: [])
         }
     }
@@ -195,7 +234,7 @@ public final class VoiceGardenAudioUnit: AVSpeechSynthesisProviderAudioUnit {
     }
 
     private func finish(id: UUID, request: AVSpeechSynthesisProviderRequest, buffer: AVAudioPCMBuffer?,
-                        markers: [AVSpeechSynthesisMarker]) {
+                        markers: [AVSpeechSynthesisMarker], cached: CachedOmniVoice? = nil) {
         let active = stateLock.withLock {
             guard requestID == id else { return false }
             self.buffer = buffer
@@ -203,7 +242,14 @@ public final class VoiceGardenAudioUnit: AVSpeechSynthesisProviderAudioUnit {
             synthesizing = false
             return true
         }
-        if active { speechSynthesisOutputMetadataBlock?(markers, request) }
+        if active {
+            if let cached {
+                // Only finished engines enter the idle slot. A concurrent
+                // request takes exclusive ownership before using one.
+                cacheLock.withLock { idleOmniVoice = cached }
+            }
+            speechSynthesisOutputMetadataBlock?(markers, request)
+        }
     }
 
     public override func cancelSpeechRequest() {
