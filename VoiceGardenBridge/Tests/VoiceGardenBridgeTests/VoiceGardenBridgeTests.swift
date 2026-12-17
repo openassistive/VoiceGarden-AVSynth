@@ -112,4 +112,61 @@ final class VoiceGardenBridgeTests: XCTestCase {
     func testPocketRequiresModelBundle() {
         XCTAssertThrowsError(try VoiceGardenEngine(engine: "pocket"))
     }
+
+    func testStreamedConversionMatchesConvertingOnce() throws {
+        let input = (0..<24_000).map { Float(sin(Double($0) / 12)) }
+        let stream = try SpeechAudioStream(sampleRate: 24_000, outputRate: 22_050)
+        var frames: [Float] = []
+        var start = 0
+        for size in [100, 2_500, 1, 7_777, 13_622] {
+            frames += try stream.convert(Array(input[start..<(start + size)]), endOfStream: false).floats
+            start += size
+        }
+        frames += (try stream.finish())?.floats ?? []
+        let once = try SpeechAudio(samples: input, sampleRate: 24_000, markers: [])
+            .pcmBuffer(sampleRate: 22_050).floats
+        XCTAssertLessThanOrEqual(abs(frames.count - once.count), 4)
+        XCTAssertGreaterThan(frames.count, 22_000)
+        // Same waveform, apart from the edges.
+        for index in 200..<(min(frames.count, once.count) - 200) {
+            XCTAssertLessThan(abs(frames[index] - once[index]), 0.02, "sample \(index)")
+        }
+    }
+
+    func testStreamAtTheOutputRateCopiesEachChunk() throws {
+        let stream = try SpeechAudioStream(sampleRate: 22_050, outputRate: 22_050)
+        var frames: [Float] = []
+        let chunks: [[Float]] = [[0.25, -0.5], [1], [0, 0, 0.125]]
+        for chunk in chunks {
+            frames += try stream.convert(chunk, endOfStream: false).floats
+        }
+        XCTAssertEqual(frames, [0.25, -0.5, 1, 0, 0, 0.125])
+        XCTAssertNil(try stream.finish())
+    }
+
+    func testMarkersMoveWithTheirText() {
+        let audio = SpeechAudio(samples: [0, 0, 0, 0, 0, 0], sampleRate: 1, markers: [
+            .init(range: NSRange(location: 0, length: 3), start: 0),
+            .init(range: NSRange(location: 4, length: 2), start: 1.5)
+        ])
+        let moved = audio.markers(offsetBy: 20)
+        XCTAssertEqual(moved.map(\.range), [NSRange(location: 20, length: 3), NSRange(location: 24, length: 2)])
+        XCTAssertEqual(moved.map(\.start), [0, 1.5])
+    }
+
+    func testEstimatedMarkersFollowTheWordsInOrder() {
+        let markers = SpeechAudio.estimatedMarkers("Hello there friend.", duration: 1)
+        XCTAssertEqual(markers.map { ("Hello there friend." as NSString).substring(with: $0.range) },
+                       ["Hello", "there", "friend."])
+        XCTAssertEqual(markers.map(\.start), markers.map(\.start).sorted())
+        XCTAssertLessThan(markers.last?.start ?? 1, 1)
+        XCTAssertTrue(SpeechAudio.estimatedMarkers("Anything.", duration: 0).isEmpty)
+    }
+}
+
+private extension AVAudioPCMBuffer {
+    var floats: [Float] {
+        guard let channel = floatChannelData?[0] else { return [] }
+        return Array(UnsafeBufferPointer(start: channel, count: Int(frameLength)))
+    }
 }

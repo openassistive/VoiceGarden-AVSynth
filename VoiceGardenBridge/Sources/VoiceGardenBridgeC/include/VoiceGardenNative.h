@@ -37,6 +37,8 @@ char *vg_provider_speech_plan(const char *text);
 char *vg_engine_create(const char *engine, const char *credentials, vg_engine **out);
 void vg_engine_free(vg_engine *engine);
 void vg_engine_stop(const vg_engine *engine);
+/* True when the engine delivers audio in chunks while it synthesizes. */
+bool vg_engine_streams(const vg_engine *engine);
 char *vg_engine_voices(const vg_engine *engine);
 char *vg_engine_synthesize(const vg_engine *engine, const char *text, const char *voice,
                            float rate, float pitch, float volume, VoiceGardenAudio audio,

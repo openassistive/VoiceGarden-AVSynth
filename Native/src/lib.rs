@@ -258,6 +258,24 @@ extern "C" fn vg_engine_stop(engine: *const Engine) {
     }));
 }
 
+/// Whether the engine hands over audio in chunks while it synthesizes. When it does
+/// not, a long run of text only reaches the host once it is complete, so the caller
+/// synthesizes such text a few sentences at a time. These are the engines the
+/// chunk-streaming arm of `vg_engine_synthesize` serves; Pocket goes through that
+/// arm too, but with one complete WAV.
+fn streams_in_chunks(engine: &dyn TtsEngine) -> bool {
+    matches!(engine.engine_id(), "qwen3-local" | "omnivoice-local" | "phonon")
+}
+
+#[no_mangle]
+extern "C" fn vg_engine_streams(engine: *const Engine) -> bool {
+    let engine = unsafe { &*engine };
+    match engine {
+        Engine::Sherpa(engine) => engine.loaded_sample_rate() > 0,
+        _ => engine.speech().is_some_and(|speech| streams_in_chunks(speech)),
+    }
+}
+
 #[no_mangle]
 extern "C" fn vg_engine_voices(engine: *const Engine) -> *mut c_char {
     ffi_json(|| {
@@ -330,9 +348,11 @@ extern "C" fn vg_engine_synthesize(
             }
         };
         match engine.engine_id() {
-            "qwen3-local" | "omnivoice-local" | "pocket-timing" => {
-                // Pocket emits a complete RIFF/WAVE. The two GGML engines emit
-                // native 24 kHz mono PCM16 (the upstream local synthesis contract).
+            "qwen3-local" | "omnivoice-local" | "pocket-timing" | "phonon" => {
+                // Pocket emits a complete RIFF/WAVE. The two GGML engines and
+                // Phonon stream native 24 kHz mono PCM16 chunks (the upstream
+                // local synthesis contract), so a long sentence reaches the
+                // host while it is still being generated.
                 let sample_rate = if engine.engine_id() == "pocket-timing" {
                     0
                 } else {

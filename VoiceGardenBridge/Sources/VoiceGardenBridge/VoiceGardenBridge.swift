@@ -424,6 +424,57 @@ public struct SpeechAudio: Sendable {
     public let samples: [Float]
     public let sampleRate: Double
     public let markers: [Marker]
+    /// Whether the engine reported the word timings itself. Otherwise `markers`
+    /// are estimates spread over the audio.
+    public let hasMeasuredMarkers: Bool
+
+    public init(samples: [Float], sampleRate: Double, markers: [Marker], hasMeasuredMarkers: Bool = false) {
+        self.samples = samples
+        self.sampleRate = sampleRate
+        self.markers = markers
+        self.hasMeasuredMarkers = hasMeasuredMarkers
+    }
+
+    /// Maps word timings onto ranges of `text`. Each word is searched for after
+    /// the previous match, so repeated words keep their spoken order.
+    static func markers(in text: String, words: [(word: String, start: Double)], duration: Double) -> [Marker] {
+        let source = text as NSString
+        var cursor = 0
+        return words.compactMap { word, start -> Marker? in
+            guard cursor < source.length, start < duration, !word.isEmpty else { return nil }
+            let range = source.range(of: word, options: .caseInsensitive,
+                                      range: NSRange(location: cursor, length: source.length - cursor))
+            guard range.location != NSNotFound else { return nil }
+            cursor = NSMaxRange(range)
+            return .init(range: range, start: start)
+        }
+    }
+
+    /// Word timings estimated from `text` alone, for speech lasting `duration` seconds.
+    public static func estimatedMarkers(_ text: String, duration: Double) -> [Marker] {
+        guard duration > 0 else { return [] }
+        let list = WordList()
+        withExtendedLifetime(list) {
+            vg_estimate_boundaries(text, Float(duration), collect, Unmanaged.passUnretained(list).toOpaque())
+        }
+        return markers(in: text, words: list.words, duration: duration)
+    }
+
+    /// The same timings for the same words, as ranges of a longer text in which this
+    /// audio's text begins at `location`.
+    public func markers(offsetBy location: Int) -> [Marker] {
+        markers.map { Marker(range: NSRange(location: $0.range.location + location, length: $0.range.length), start: $0.start) }
+    }
+
+    private final class WordList {
+        var words: [(word: String, start: Double)] = []
+    }
+
+    private static let collect: VoiceGardenBoundary = { word, start, _, context in
+        guard let word, let context, start.isFinite, start >= 0 else { return }
+        Unmanaged<WordList>.fromOpaque(context).takeUnretainedValue()
+            .words.append((String(cString: word), Double(start)))
+    }
 
     public func pcmBuffer(sampleRate targetRate: Double? = nil) throws -> AVAudioPCMBuffer {
         guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1),
@@ -455,7 +506,114 @@ public struct SpeechAudio: Sendable {
     }
 }
 
-public final class VoiceGardenEngine: @unchecked Sendable {
+/// An engine that the system voice can synthesize with and interrupt.
+public protocol SpeechSynthesizing: AnyObject {
+    /// Whether the engine hands over audio in chunks while it synthesizes. When it
+    /// does not, the caller synthesizes long text a few sentences at a time.
+    var streamsAudio: Bool { get }
+    /// Synthesizes `text`. When `onAudio` is set, the engine passes it each chunk of
+    /// audio, at its own sample rate, as the chunk is produced.
+    func synthesize(_ text: String, voice: String, options: SynthesisOptions,
+                    onAudio: (([Float], Double) -> Void)?) throws -> SpeechAudio
+    /// Ends the synthesis in progress.
+    func stop()
+}
+
+/// Resamples a stream of mono audio chunks to one output rate, keeping the
+/// resampler's state between chunks.
+public final class SpeechAudioStream {
+    /// Output room beyond a chunk's expected length. The resampler releases part of a
+    /// chunk's audio with a later call, so it needs somewhere to go.
+    private static let headroom: AVAudioFrameCount = 1024
+    /// Room for the audio the resampler still holds once the input has ended.
+    private static let flushCapacity: AVAudioFrameCount = 8192
+
+    private let inputFormat: AVAudioFormat
+    private let outputFormat: AVAudioFormat
+    private let ratio: Double
+    private let converter: AVAudioConverter?
+
+    public init(sampleRate: Double, outputRate: Double) throws {
+        guard let input = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1),
+              let output = AVAudioFormat(standardFormatWithSampleRate: outputRate, channels: 1) else {
+            throw VoiceGardenError("Could not prepare speech audio for the output format.")
+        }
+        inputFormat = input
+        outputFormat = output
+        ratio = outputRate / sampleRate
+        if sampleRate == outputRate {
+            converter = nil
+        } else {
+            guard let converter = AVAudioConverter(from: input, to: output) else {
+                throw VoiceGardenError("Could not prepare speech audio for the output format.")
+            }
+            self.converter = converter
+        }
+    }
+
+    public var outputRate: Double { outputFormat.sampleRate }
+
+    /// Converts one chunk.
+    public func convert(_ samples: [Float], endOfStream: Bool) throws -> AVAudioPCMBuffer {
+        let expected = (Double(samples.count) * ratio).rounded(.up)
+        let capacity = AVAudioFrameCount(expected) + (endOfStream ? Self.flushCapacity : Self.headroom)
+        guard let output = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: capacity) else {
+            throw VoiceGardenError("Could not prepare speech audio for the output format.")
+        }
+        guard let converter else {
+            if let target = output.floatChannelData?[0], !samples.isEmpty {
+                output.frameLength = AVAudioFrameCount(samples.count)
+                samples.withUnsafeBufferPointer { target.update(from: $0.baseAddress!, count: samples.count) }
+            }
+            return output
+        }
+        guard let input = AVAudioPCMBuffer(pcmFormat: inputFormat, frameCapacity: AVAudioFrameCount(samples.count)) else {
+            throw VoiceGardenError("Could not prepare speech audio for the output format.")
+        }
+        if let source = input.floatChannelData?[0], !samples.isEmpty {
+            input.frameLength = AVAudioFrameCount(samples.count)
+            samples.withUnsafeBufferPointer { source.update(from: $0.baseAddress!, count: samples.count) }
+        }
+        var supplied = false
+        var error: NSError?
+        let status = converter.convert(to: output, error: &error) { _, state in
+            if !supplied, !samples.isEmpty {
+                supplied = true
+                state.pointee = .haveData
+                return input
+            }
+            state.pointee = endOfStream ? .endOfStream : .noDataNow
+            return nil
+        }
+        guard status != .error else { throw error ?? VoiceGardenError("Audio conversion failed.") as NSError }
+        return output
+    }
+
+    /// Ends the input and returns the audio the resampler was still holding, or nil
+    /// when there is none.
+    public func finish() throws -> AVAudioPCMBuffer? {
+        var frames: [Float] = []
+        // A full buffer means the resampler may still be holding more.
+        for _ in 0..<1000 {
+            let tail = try convert([], endOfStream: true)
+            if let channel = tail.floatChannelData?[0] {
+                frames.append(contentsOf: UnsafeBufferPointer(start: channel, count: Int(tail.frameLength)))
+            }
+            if tail.frameLength < tail.frameCapacity {
+                guard !frames.isEmpty,
+                      let buffer = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: AVAudioFrameCount(frames.count)) else {
+                    return nil
+                }
+                buffer.frameLength = AVAudioFrameCount(frames.count)
+                frames.withUnsafeBufferPointer { buffer.floatChannelData?[0].update(from: $0.baseAddress!, count: frames.count) }
+                return buffer
+            }
+        }
+        throw VoiceGardenError("Audio conversion did not finish.")
+    }
+}
+
+public final class VoiceGardenEngine: SpeechSynthesizing, @unchecked Sendable {
     private let handle: OpaquePointer
 
     public init(engine: String, settings: [String: String] = [:]) throws {
@@ -472,6 +630,8 @@ public final class VoiceGardenEngine: @unchecked Sendable {
 
     public func stop() { vg_engine_stop(handle) }
 
+    public var streamsAudio: Bool { vg_engine_streams(handle) }
+
     public func voices(engine: String) throws -> [Voice] {
         struct Item: Decodable {
             let voice: String
@@ -485,27 +645,78 @@ public final class VoiceGardenEngine: @unchecked Sendable {
         }
     }
 
-    private final class Capture {
-        var bytes = Data()
-        var sampleRate: UInt32 = 0
-        var words: [(String, Double)] = []
+    private final class Capture: @unchecked Sendable {
+        private let lock = NSLock()
+        private var bytes = Data()
+        /// The first byte of a 16-bit sample whose second byte is in the next chunk.
+        private var carry: UInt8?
+        private var timedWords: [(word: String, start: Double)] = []
+        private var rate: UInt32 = 0
+        private(set) var streamed = false
+        private let onAudio: (([Float], Double) -> Void)?
+
+        init(onAudio: (([Float], Double) -> Void)?) { self.onAudio = onAudio }
+
+        var sampleRate: UInt32 { lock.withLock { rate } }
+        var data: Data { lock.withLock { bytes } }
+        var words: [(word: String, start: Double)] { lock.withLock { timedWords } }
 
         static let audio: VoiceGardenAudio = { bytes, count, rate, context in
             guard let bytes, let context else { return }
-            let capture = Unmanaged<Capture>.fromOpaque(context).takeUnretainedValue()
-            capture.bytes.append(bytes, count: count)
-            capture.sampleRate = rate
+            Unmanaged<Capture>.fromOpaque(context).takeUnretainedValue().receive(bytes, count: count, rate: rate)
         }
 
         static let boundary: VoiceGardenBoundary = { word, start, _, context in
             guard let word, let context, start.isFinite, start >= 0 else { return }
-            Unmanaged<Capture>.fromOpaque(context).takeUnretainedValue()
-                .words.append((String(cString: word), Double(start)))
+            let capture = Unmanaged<Capture>.fromOpaque(context).takeUnretainedValue()
+            let spoken = String(cString: word)
+            capture.lock.lock()
+            capture.timedWords.append((spoken, Double(start)))
+            capture.lock.unlock()
+        }
+
+        /// Keeps the whole utterance for the result and, when the engine streams raw
+        /// PCM, hands each chunk on as it arrives.
+        private func receive(_ bytes: UnsafeRawPointer, count: Int, rate: UInt32) {
+            guard count > 0 else { return }
+            guard rate > 0 else {
+                // A complete WAV arrives at once and is read after the call returns.
+                lock.withLock {
+                    self.bytes.append(bytes.assumingMemoryBound(to: UInt8.self), count: count)
+                    self.rate = rate
+                }
+                return
+            }
+            let chunk: [Float]? = lock.withLock {
+                self.bytes.append(bytes.assumingMemoryBound(to: UInt8.self), count: count)
+                self.rate = rate
+                guard onAudio != nil else { return nil }
+                streamed = true
+                if carry == nil, count.isMultiple(of: 2) { return Self.samples(bytes, count: count) }
+                var split = Data(bytes: bytes, count: count)
+                if let carry { split.insert(carry, at: 0) }
+                self.carry = split.count.isMultiple(of: 2) ? nil : split.removeLast()
+                return split.isEmpty ? [] : split.withUnsafeBytes { Self.samples($0.baseAddress!, count: $0.count) }
+            }
+            if let chunk, let onAudio { onAudio(chunk, Double(rate)) }
+        }
+
+        /// Converts little-endian 16-bit samples.
+        private static func samples(_ bytes: UnsafeRawPointer, count: Int) -> [Float] {
+            [Float](unsafeUninitializedCapacity: count / 2) { buffer, size in
+                for offset in 0..<(count / 2) {
+                    buffer[offset] = Float(Int16(littleEndian: bytes.loadUnaligned(fromByteOffset: offset * 2, as: Int16.self))) / 32768
+                }
+                size = count / 2
+            }
         }
     }
 
-    public func synthesize(_ text: String, voice: String, options: SynthesisOptions = .init()) throws -> SpeechAudio {
-        let capture = Capture()
+    /// Synthesizes `text`. When `onAudio` is set, each chunk of audio the engine
+    /// produces is passed to it, at the engine's sample rate, before this returns.
+    public func synthesize(_ text: String, voice: String, options: SynthesisOptions = .init(),
+                           onAudio: (([Float], Double) -> Void)? = nil) throws -> SpeechAudio {
+        let capture = Capture(onAudio: onAudio)
         let context = Unmanaged.passUnretained(capture).toOpaque()
         let _: VoiceGardenRuntime.Empty? = try withExtendedLifetime(capture) {
             try VoiceGardenRuntime.nativeJSON(vg_engine_synthesize(handle, text, voice,
@@ -513,9 +724,9 @@ public final class VoiceGardenEngine: @unchecked Sendable {
         }
         let audio: (data: Data, sampleRate: Double)
         if capture.sampleRate > 0 {
-            audio = (capture.bytes, Double(capture.sampleRate))
+            audio = (capture.data, Double(capture.sampleRate))
         } else {
-            audio = try Self.readWave(capture.bytes)
+            audio = try Self.readWave(capture.data)
         }
         let samples = audio.data.withUnsafeBytes { bytes in
             (0..<(bytes.count / 2)).map { offset in
@@ -525,23 +736,16 @@ public final class VoiceGardenEngine: @unchecked Sendable {
         guard !samples.isEmpty else { throw VoiceGardenError("The engine returned no audio.") }
 
         let duration = Double(samples.count) / audio.sampleRate
-        let source = text as NSString
-        if capture.words.isEmpty {
+        let measured = !capture.words.isEmpty
+        if !measured {
             let plain = text.replacingOccurrences(of: #"<[^>]*>"#, with: "", options: .regularExpression)
             withExtendedLifetime(capture) {
                 vg_estimate_boundaries(plain, Float(duration), Capture.boundary, context)
             }
         }
-        var cursor = 0
-        let markers = capture.words.compactMap { word, start -> SpeechAudio.Marker? in
-            guard cursor < source.length, start < duration, !word.isEmpty else { return nil }
-            let range = source.range(of: word, options: .caseInsensitive,
-                                     range: NSRange(location: cursor, length: source.length - cursor))
-            guard range.location != NSNotFound else { return nil }
-            cursor = NSMaxRange(range)
-            return .init(range: range, start: start)
-        }
-        return SpeechAudio(samples: samples, sampleRate: audio.sampleRate, markers: markers)
+        return SpeechAudio(samples: samples, sampleRate: audio.sampleRate,
+                           markers: SpeechAudio.markers(in: text, words: capture.words, duration: duration),
+                           hasMeasuredMarkers: measured)
     }
 
     static func readWave(_ bytes: Data) throws -> (Data, Double) {

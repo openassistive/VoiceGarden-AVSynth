@@ -19,8 +19,92 @@ final class LiveSynthesisTests: XCTestCase {
         XCTAssertTrue(voice.canRegister)
         let engine = try VoiceGardenEngine(engine: voice.engine,
             settings: VoiceGardenStorage.synthesisSettings(for: voice))
-        let audio = try engine.synthesize("This is a Phonon voice.", voice: voice.voice)
+        // Phonon streams: the chunks handed over while it works rebuild the complete audio.
+        var chunks: [[Float]] = []
+        let audio = try engine.synthesize("This is a Phonon voice.", voice: voice.voice) { samples, rate in
+            XCTAssertEqual(rate, 24_000)
+            chunks.append(samples)
+        }
         XCTAssertTrue(audio.samples.contains { abs($0) > 0.01 })
+        XCTAssertGreaterThan(chunks.count, 1)
+        XCTAssertEqual(chunks.flatMap { $0 }, audio.samples)
+        // The same engine speaks again, as it does when it is kept warm.
+        XCTAssertTrue(try engine.synthesize("And once more.", voice: voice.voice).samples.contains { abs($0) > 0.01 })
+    }
+
+    // One sentence of about 4,000 characters needs seconds of synthesis, so it only
+    // clears the host's ten-second limit if its audio streams.
+    func testInstalledPhononStreamsALongSentenceThroughTheProvider() throws {
+        guard ProcessInfo.processInfo.environment["VOICEGARDEN_TEST_PHONON"] == "1",
+              ProcessInfo.processInfo.environment["VOICEGARDEN_DATA_DIR"] != nil else {
+            throw XCTSkip("Enable the Phonon smoke test with isolated model storage.")
+        }
+        let model = try XCTUnwrap(try VoiceGardenRuntime.models().first { $0.id == "phonon-31m-en" })
+        if !model.installed {
+            try VoiceGardenRuntime.install(model, progress: { _, _ in }, cancelled: { false })
+        }
+        let stock = try XCTUnwrap(try VoiceGardenRuntime.installedVoices(for: model).first)
+        let voice = Voice(engine: stock.engine, model: stock.model, voice: stock.voice,
+                          name: stock.name, languages: stock.languages, cloneID: UUID())
+        // A unique registration leaves existing system voices alone. It needs its
+        // saved clone, or the request's settings lookup fails.
+        let clone = SavedClone(id: voice.cloneID!, engine: voice.engine, name: voice.name,
+                               language: voice.languageTags[0])
+        let savedEngines = VoiceGardenStorage.enabledEngines
+        let savedBudget = VoiceGardenAudioUnit.readyBudget
+        VoiceGardenStorage.enabledEngines = savedEngines.union([voice.engine])
+        VoiceGardenStorage.saveClone(clone)
+        VoiceGardenStorage.register(voice)
+        WarmVoiceCache.shared.evict()
+        // Measure when audio first arrives, not when the handler returns.
+        VoiceGardenAudioUnit.readyBudget = 0
+        defer {
+            WarmVoiceCache.shared.evict()
+            VoiceGardenAudioUnit.readyBudget = savedBudget
+            VoiceGardenStorage.unregister(voice: voice)
+            VoiceGardenStorage.removeClone(clone)
+            VoiceGardenStorage.enabledEngines = savedEngines
+        }
+
+        let unit = try VoiceGardenAudioUnit(componentDescription: .init(
+            componentType: 0x61757370, componentSubType: 0x7667646e, componentManufacturer: 0x5667646e,
+            componentFlags: 0, componentFlagsMask: 0))
+        let identifier = VoiceGardenStorage.voicePrefix + voice.id
+        let provider = try XCTUnwrap(unit.speechVoices.first { $0.identifier == identifier })
+        let text = String(repeating: "the quick brown fox jumps over the lazy dog while the rain falls gently "
+            + "on the quiet village green and ", count: 40) + "then everyone went home."
+        unit.synthesizeSpeechRequest(.init(ssmlRepresentation: "<speak>\(text)</speak>", voice: provider))
+
+        let frames = 4096
+        let output = UnsafeMutablePointer<Float>.allocate(capacity: frames)
+        defer { output.deallocate() }
+        var flags: AudioUnitRenderActionFlags = []
+        var timestamp = AudioTimeStamp()
+        var complete = false
+        func render() -> Int {
+            var buffers = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(
+                mNumberChannels: 1, mDataByteSize: UInt32(frames * 4), mData: output))
+            flags = []
+            XCTAssertEqual(unit.internalRenderBlock(&flags, &timestamp, AVAudioFrameCount(frames), 0, &buffers, nil, nil), noErr)
+            if flags.contains(.offlineUnitRenderAction_Complete) { complete = true }
+            return Int(buffers.mBuffers.mDataByteSize) / 4
+        }
+        let began = Date()
+        var firstAudio: TimeInterval?
+        var delivered = 0
+        let deadline = Date().addingTimeInterval(120)
+        while Date() < deadline && !complete {
+            let written = render()
+            delivered += written
+            if written > 0, firstAudio == nil { firstAudio = Date().timeIntervalSince(began) }
+            if written == 0 { Thread.sleep(forTimeInterval: 0.005) }
+        }
+        XCTAssertTrue(complete)
+        print(String(format: "Phonon provider: %d characters, first audio after %.2f s, %.1f s of audio",
+                     text.count, firstAudio ?? -1, Double(delivered) / 22_050))
+        XCTAssertLessThan(firstAudio ?? .infinity, 5, "first audio must arrive well inside the host's ten-second limit")
+        XCTAssertGreaterThan(Double(delivered) / 22_050, 100, "the whole sentence should be spoken")
+        unit.cancelSpeechRequest()
     }
 
     // Use an isolated data directory. The wrapper fetches the model and any

@@ -102,40 +102,68 @@ final class AudioUnitTests: XCTestCase {
         let unit = try makeUnit()
         let registered = try XCTUnwrap(unit.speechVoices.first { $0.identifier == VoiceGardenStorage.voicePrefix + voice.id })
         XCTAssertEqual(registered.name, "VoiceGarden \(stock.name)")
-        var markers: [AVSpeechSynthesisMarker] = []
-        unit.speechSynthesisOutputMetadataBlock = { received, _ in markers = received }
+        // A host merges deliveries: a marker about the same words replaces the earlier one.
+        let markers = MarkerLedger()
+        unit.speechSynthesisOutputMetadataBlock = { received, _ in markers.merge(received) }
         let request = #"<speak><prosody rate="100%">Hello, this is</prosody><break time="100ms"/><prosody rate="85%">a live test.</prosody></speak>"#
         unit.synthesizeSpeechRequest(.init(ssmlRepresentation: request, voice: registered))
-        let spokenWords = markers.map {
-            (request as NSString).substring(with: $0.textRange).trimmingCharacters(in: .punctuationCharacters)
-        }
-        XCTAssertEqual(spokenWords, ["Hello", "this", "is", "a", "live", "test"])
-        XCTAssertTrue(markers.allSatisfy { $0.byteSampleOffset.isMultiple(of: 4) && $0.textRange.length > 0 })
-        XCTAssertEqual(markers.map(\.byteSampleOffset), markers.map(\.byteSampleOffset).sorted())
+        // Synthesis runs off the request thread, so the host renders while it works.
         var peak: Float = 0
         var complete = false
-        for _ in 0..<128 {
+        let deadline = Date().addingTimeInterval(60)
+        while Date() < deadline {
             let result = render(unit, frames: 1024)
             XCTAssertEqual(result.status, noErr)
             peak = max(peak, result.samples.map(abs).max() ?? 0)
-            if result.complete { complete = true; break }
+            if result.complete {
+                complete = true
+                break
+            }
+            if result.written == 0 { Thread.sleep(forTimeInterval: 0.002) }
         }
         XCTAssertTrue(complete)
+        let spokenWords = markers.words.sorted { $0.byteSampleOffset < $1.byteSampleOffset }.map {
+            (request as NSString).substring(with: $0.textRange).trimmingCharacters(in: .punctuationCharacters)
+        }
+        XCTAssertEqual(spokenWords, ["Hello", "this", "is", "a", "live", "test"])
+        XCTAssertTrue(markers.words.allSatisfy { $0.byteSampleOffset.isMultiple(of: 4) && $0.textRange.length > 0 })
         XCTAssertGreaterThan(peak, 0.05)
         unit.cancelSpeechRequest()
         XCTAssertTrue(render(unit, frames: 32).complete)
     }
 
+    /// Renders one slice. `samples` holds the frames the block reported as written.
     private func render(_ unit: VoiceGardenAudioUnit, frames: UInt32)
-        -> (status: OSStatus, complete: Bool, samples: [Float]) {
+        -> (status: OSStatus, complete: Bool, written: Int, samples: [Float]) {
         var samples = [Float](repeating: 1, count: Int(frames))
         var flags: AudioUnitRenderActionFlags = []
         var timestamp = AudioTimeStamp()
-        let status = samples.withUnsafeMutableBufferPointer { samples in
+        var written = 0
+        let status = samples.withUnsafeMutableBufferPointer { buffer in
             var buffers = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(
-                mNumberChannels: 1, mDataByteSize: frames * 4, mData: samples.baseAddress))
-            return unit.internalRenderBlock(&flags, &timestamp, frames, 0, &buffers, nil, nil)
+                mNumberChannels: 1, mDataByteSize: frames * 4, mData: buffer.baseAddress))
+            let status = unit.internalRenderBlock(&flags, &timestamp, frames, 0, &buffers, nil, nil)
+            written = Int(buffers.mBuffers.mDataByteSize) / MemoryLayout<Float>.size
+            return status
         }
-        return (status, flags.contains(.offlineUnitRenderAction_Complete), samples)
+        return (status, flags.contains(.offlineUnitRenderAction_Complete), written, Array(samples[..<written]))
+    }
+}
+
+/// Collects marker deliveries the way a host does: a later marker about the same
+/// words replaces the one it supersedes.
+private final class MarkerLedger: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [AVSpeechSynthesisMarker] = []
+
+    var words: [AVSpeechSynthesisMarker] { lock.withLock { stored } }
+
+    func merge(_ markers: [AVSpeechSynthesisMarker]) {
+        lock.withLock {
+            for marker in markers {
+                stored.removeAll { $0.textRange == marker.textRange }
+                stored.append(marker)
+            }
+        }
     }
 }

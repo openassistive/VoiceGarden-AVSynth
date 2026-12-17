@@ -53,3 +53,13 @@ The VoiceGarden speech extension runs without the outgoing network entitlement. 
 3. Run the built-in check again and verify that `axassetsd` kept the same process ID.
 
 The probe times out if the macOS speech API stops responding. Compare the service PID and recent `axassetsd` crash reports before and after each run to distinguish a service crash from slow catalogue discovery.
+
+### Speech requests in the log
+
+The speech extension logs every request it receives from macOS:
+
+```sh
+log show --last 1h --predicate 'subsystem == "org.voicegarden.mac.AudioUnit"' --style compact
+```
+
+A request logs when it arrives, when its first audio was ready, and whether it finished, stopped or was cancelled. A host gives a request ten seconds to deliver audio and then cancels it, so the extension hands over audio while the engine is still working and keeps one engine loaded between requests. `starved on N renders` counts how often the host asked for audio before the next piece was ready. A host that renders offline rather than playing in real time fills each of those with silence, so a large count there is worth a look.
