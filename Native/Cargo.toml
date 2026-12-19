@@ -8,10 +8,11 @@ publish = false
 crate-type = ["staticlib"]
 
 [dependencies]
-rust-tts-wrapper = { git = "https://github.com/AACTools/rust-tts-wrapper.git", rev = "ebbe6fb457ae5cd1412065ee647734aaad188c34", default-features = false, features = ["avsynth", "cloud", "sherpaonnx", "sherpa-g2p", "qwen3-local", "omnivoice-local", "pocket-timing", "cloning", "word-align", "ssml-phoneme", "phonon"] }
+rust-tts-wrapper = { git = "https://github.com/AACTools/rust-tts-wrapper.git", rev = "45f5ac9da77f443635652d6079b4f923320708b9", default-features = false, features = ["avsynth", "cloud", "sherpaonnx", "sherpa-g2p", "qwen3-local", "omnivoice-local", "pocket-timing", "cloning", "word-align", "ssml-phoneme", "phonon"] }
 floravox-ssml = "=0.8.9"
-# Pocket and Sherpa share the ONNX Runtime already linked by Sherpa.
-ort-sys = { version = "=2.0.0-rc.14", default-features = false, features = ["disable-linking"] }
+# Pocket and Sherpa share the ONNX Runtime already linked by Sherpa. Keep this on
+# the release the wrapper pins.
+ort-sys = { version = "=2.0.0-rc.15", default-features = false, features = ["disable-linking"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"

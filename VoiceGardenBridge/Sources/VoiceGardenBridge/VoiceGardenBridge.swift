@@ -720,7 +720,8 @@ public final class VoiceGardenEngine: SpeechSynthesizing, @unchecked Sendable {
         let context = Unmanaged.passUnretained(capture).toOpaque()
         let _: VoiceGardenRuntime.Empty? = try withExtendedLifetime(capture) {
             try VoiceGardenRuntime.nativeJSON(vg_engine_synthesize(handle, text, voice,
-                options.rate, options.pitch, options.volume, Capture.audio, Capture.boundary, context))
+                options.rate, options.pitch, options.volume, Capture.audio, Capture.boundary, context,
+                onAudio != nil))
         }
         let audio: (data: Data, sampleRate: Double)
         if capture.sampleRate > 0 {

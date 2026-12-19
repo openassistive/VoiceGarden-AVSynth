@@ -40,9 +40,13 @@ void vg_engine_stop(const vg_engine *engine);
 /* True when the engine delivers audio in chunks while it synthesizes. */
 bool vg_engine_streams(const vg_engine *engine);
 char *vg_engine_voices(const vg_engine *engine);
+/* Synthesizes `text`. `audio` receives PCM16 at the engine's rate, or one WAV with a
+   zero rate. `boundary` receives word timings when the engine reports them. With
+   `live` set, audio must arrive while the engine works: Phonon then reports no
+   boundaries and the caller estimates them. */
 char *vg_engine_synthesize(const vg_engine *engine, const char *text, const char *voice,
                            float rate, float pitch, float volume, VoiceGardenAudio audio,
-                           VoiceGardenBoundary boundary, void *context);
+                           VoiceGardenBoundary boundary, void *context, bool live);
 void vg_estimate_boundaries(const char *text, float duration, VoiceGardenBoundary boundary, void *context);
 char *vg_model_details(void);
 char *vg_qwen_model(void);

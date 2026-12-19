@@ -262,7 +262,8 @@ extern "C" fn vg_engine_stop(engine: *const Engine) {
 /// not, a long run of text only reaches the host once it is complete, so the caller
 /// synthesizes such text a few sentences at a time. These are the engines the
 /// chunk-streaming arm of `vg_engine_synthesize` serves; Pocket goes through that
-/// arm too, but with one complete WAV.
+/// arm too, but with one complete WAV. Phonon streams when `vg_engine_synthesize`
+/// is called with `live` set, which asks it for no word boundaries.
 fn streams_in_chunks(engine: &dyn TtsEngine) -> bool {
     matches!(engine.engine_id(), "qwen3-local" | "omnivoice-local" | "phonon")
 }
@@ -301,6 +302,7 @@ extern "C" fn vg_engine_synthesize(
     audio: Audio,
     boundary: Boundary,
     context: *mut c_void,
+    live: bool,
 ) -> *mut c_char {
     ffi_json(|| {
         let text = read(text);
@@ -358,6 +360,19 @@ extern "C" fn vg_engine_synthesize(
                 } else {
                     24_000
                 };
+                // Since 1.21.7 Phonon buffers a whole utterance when it is asked for
+                // word boundaries, so that they arrive in step with the audio for hosts
+                // that place events at the current audio position (#198). A caller that
+                // plays audio as it arrives asks for none and gets the audio live. It
+                // estimates the boundaries from the audio afterwards.
+                let boundaries: Option<&mut dyn FnMut(&str, f32, f32, i32, i32, bool)> =
+                    if engine.engine_id() == "phonon" && live {
+                        None
+                    } else {
+                        Some(&mut |word, start, end, _, _, _| {
+                            emit_boundary(boundary, word, start, end, context)
+                        })
+                    };
                 engine
                     .speak_sync(
                         text,
@@ -366,9 +381,7 @@ extern "C" fn vg_engine_synthesize(
                         pitch,
                         volume,
                         Some(&mut |bytes| audio(bytes.as_ptr(), bytes.len(), sample_rate, context)),
-                        Some(&mut |word, start, end, _, _, _| {
-                            emit_boundary(boundary, word, start, end, context)
-                        }),
+                        boundaries,
                         None,
                     )
                     .map_err(|e| e.to_string())?;

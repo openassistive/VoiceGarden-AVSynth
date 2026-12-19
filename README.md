@@ -1,6 +1,6 @@
 # VoiceGarden for macOS
 
-VoiceGarden previews and clones voices in the app and registers offline voices with macOS System Speech. The runtime is pinned to rust-tts-wrapper 1.18.0. The Floravox engine is excluded.
+VoiceGarden previews and clones voices in the app and registers offline voices with macOS System Speech. The runtime is pinned in `Native/Cargo.toml`, currently to rust-tts-wrapper 1.21.7. The Floravox engine is excluded.
 
 ## Build
 
