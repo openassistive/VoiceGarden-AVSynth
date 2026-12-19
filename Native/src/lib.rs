@@ -25,7 +25,11 @@ use std::{
 type Audio = extern "C" fn(*const u8, usize, u32, *mut c_void);
 type Boundary = extern "C" fn(*const c_char, f32, f32, *mut c_void);
 enum Engine {
-    Speech(Arc<dyn TtsEngine>),
+    /// A factory engine, with whether it hands audio over in chunks while it works.
+    Speech {
+        engine: Arc<dyn TtsEngine>,
+        streams: bool,
+    },
     Sherpa(Box<SherpaOnnxEngine>),
     GoogleClone(google_clone::GoogleClone),
 }
@@ -33,7 +37,7 @@ enum Engine {
 impl Engine {
     fn speech(&self) -> Option<&dyn TtsEngine> {
         match self {
-            Self::Speech(engine) => Some(engine.as_ref()),
+            Self::Speech { engine, .. } => Some(engine.as_ref()),
             Self::Sherpa(engine) => Some(engine.as_ref()),
             Self::GoogleClone(_) => None,
         }
@@ -46,6 +50,13 @@ fn read<'a>(ptr: *const c_char) -> &'a str {
     }
     // All string inputs are borrowed UTF-8 C strings from the Swift caller.
     unsafe { CStr::from_ptr(ptr) }.to_str().unwrap_or_default()
+}
+
+/// Whether a credential is switched on. The wrapper reads its switches as "true" or "1".
+fn switched_on(fields: &HashMap<String, String>, key: &str) -> bool {
+    fields
+        .get(key)
+        .is_some_and(|value| value.eq_ignore_ascii_case("true") || value == "1")
 }
 
 fn response(result: Result<Value, String>) -> *mut c_char {
@@ -232,7 +243,13 @@ extern "C" fn vg_engine_create(
                 Engine::GoogleClone(google_clone::GoogleClone::new(&fields, language)?)
             }
             ("sherpaonnx", _) => Engine::Sherpa(Box::new(SherpaOnnxEngine::new(credentials))),
-            _ => Engine::Speech(create(id, credentials)?),
+            _ => {
+                let engine = create(id, credentials)?;
+                // Phonon streams only when its "streaming" credential asks for it.
+                let streams = streams_in_chunks(engine.as_ref())
+                    && (engine.engine_id() != "phonon" || switched_on(&fields, "streaming"));
+                Engine::Speech { engine, streams }
+            }
         };
         // Swift initializes and passes a writable out-pointer.
         unsafe { *out = Box::into_raw(Box::new(engine)) };
@@ -262,18 +279,17 @@ extern "C" fn vg_engine_stop(engine: *const Engine) {
 /// not, a long run of text only reaches the host once it is complete, so the caller
 /// synthesizes such text a few sentences at a time. These are the engines the
 /// chunk-streaming arm of `vg_engine_synthesize` serves; Pocket goes through that
-/// arm too, but with one complete WAV. Phonon streams when `vg_engine_synthesize`
-/// is called with `live` set, which asks it for no word boundaries.
+/// arm too, but with one complete WAV.
 fn streams_in_chunks(engine: &dyn TtsEngine) -> bool {
     matches!(engine.engine_id(), "qwen3-local" | "omnivoice-local" | "phonon")
 }
 
 #[no_mangle]
 extern "C" fn vg_engine_streams(engine: *const Engine) -> bool {
-    let engine = unsafe { &*engine };
-    match engine {
+    match unsafe { &*engine } {
         Engine::Sherpa(engine) => engine.loaded_sample_rate() > 0,
-        _ => engine.speech().is_some_and(|speech| streams_in_chunks(speech)),
+        Engine::Speech { streams, .. } => *streams,
+        Engine::GoogleClone(_) => false,
     }
 }
 
@@ -302,13 +318,12 @@ extern "C" fn vg_engine_synthesize(
     audio: Audio,
     boundary: Boundary,
     context: *mut c_void,
-    live: bool,
 ) -> *mut c_char {
     ffi_json(|| {
         let text = read(text);
         let voice = Some(read(voice)).filter(|voice| !voice.is_empty());
         let engine = match unsafe { &*engine } {
-            Engine::Speech(engine) => engine,
+            Engine::Speech { engine, .. } => engine,
             Engine::Sherpa(engine) => {
                 let sample_rate = engine.loaded_sample_rate();
                 if sample_rate <= 0 {
@@ -351,28 +366,16 @@ extern "C" fn vg_engine_synthesize(
         };
         match engine.engine_id() {
             "qwen3-local" | "omnivoice-local" | "pocket-timing" | "phonon" => {
-                // Pocket emits a complete RIFF/WAVE. The two GGML engines and
-                // Phonon stream native 24 kHz mono PCM16 chunks (the upstream
-                // local synthesis contract), so a long sentence reaches the
-                // host while it is still being generated.
+                // Pocket emits a complete RIFF/WAVE. The two GGML engines stream native
+                // 24 kHz mono PCM16 chunks, and so does Phonon when it was created with
+                // its "streaming" credential, reporting its estimated word boundaries
+                // once the audio is through. A long sentence therefore reaches the host
+                // while it is still being generated.
                 let sample_rate = if engine.engine_id() == "pocket-timing" {
                     0
                 } else {
                     24_000
                 };
-                // Since 1.21.7 Phonon buffers a whole utterance when it is asked for
-                // word boundaries, so that they arrive in step with the audio for hosts
-                // that place events at the current audio position (#198). A caller that
-                // plays audio as it arrives asks for none and gets the audio live. It
-                // estimates the boundaries from the audio afterwards.
-                let boundaries: Option<&mut dyn FnMut(&str, f32, f32, i32, i32, bool)> =
-                    if engine.engine_id() == "phonon" && live {
-                        None
-                    } else {
-                        Some(&mut |word, start, end, _, _, _| {
-                            emit_boundary(boundary, word, start, end, context)
-                        })
-                    };
                 engine
                     .speak_sync(
                         text,
@@ -381,7 +384,9 @@ extern "C" fn vg_engine_synthesize(
                         pitch,
                         volume,
                         Some(&mut |bytes| audio(bytes.as_ptr(), bytes.len(), sample_rate, context)),
-                        boundaries,
+                        Some(&mut |word, start, end, _, _, _| {
+                            emit_boundary(boundary, word, start, end, context)
+                        }),
                         None,
                     )
                     .map_err(|e| e.to_string())?;

@@ -17,9 +17,14 @@ final class LiveSynthesisTests: XCTestCase {
         }
         let voice = try XCTUnwrap(VoiceGardenRuntime.installedVoices(for: model).first)
         XCTAssertTrue(voice.canRegister)
-        let engine = try VoiceGardenEngine(engine: voice.engine,
-            settings: VoiceGardenStorage.synthesisSettings(for: voice))
-        // Phonon streams: the chunks handed over while it works rebuild the complete audio.
+        // Phonon streams only when asked. Without that, a boundary callback makes it
+        // buffer the whole utterance first.
+        var settings = try VoiceGardenStorage.synthesisSettings(for: voice)
+        XCTAssertFalse(try VoiceGardenEngine(engine: voice.engine, settings: settings).streamsAudio)
+        settings["streaming"] = "true"
+        let engine = try VoiceGardenEngine(engine: voice.engine, settings: settings)
+        XCTAssertTrue(engine.streamsAudio)
+        // The chunks handed over while it works rebuild the complete audio.
         var chunks: [[Float]] = []
         let audio = try engine.synthesize("This is a Phonon voice.", voice: voice.voice) { samples, rate in
             XCTAssertEqual(rate, 24_000)
@@ -28,6 +33,8 @@ final class LiveSynthesisTests: XCTestCase {
         XCTAssertTrue(audio.samples.contains { abs($0) > 0.01 })
         XCTAssertGreaterThan(chunks.count, 1)
         XCTAssertEqual(chunks.flatMap { $0 }, audio.samples)
+        // The wrapper estimates word timings once the audio is through.
+        XCTAssertFalse(audio.markers.isEmpty)
         // The same engine speaks again, as it does when it is kept warm.
         XCTAssertTrue(try engine.synthesize("And once more.", voice: voice.voice).samples.contains { abs($0) > 0.01 })
     }

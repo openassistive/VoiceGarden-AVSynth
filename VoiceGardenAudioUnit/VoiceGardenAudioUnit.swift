@@ -630,7 +630,11 @@ public final class VoiceGardenAudioUnit: AVSpeechSynthesisProviderAudioUnit {
                                 unit: Weak<VoiceGardenAudioUnit>) {
         do {
             let plan = try ProviderSpeechRun.parse(request.ssmlRepresentation)
-            let key = WarmVoiceCache.Key(engine: voice.engine, settings: try VoiceGardenStorage.synthesisSettings(for: voice))
+            var settings = try VoiceGardenStorage.synthesisSettings(for: voice)
+            // A host gives a request ten seconds to deliver audio, so Phonon has to
+            // hand audio over while it works. The wrapper streams Phonon only when asked.
+            if voice.engine == "phonon" { settings["streaming"] = "true" }
+            let key = WarmVoiceCache.Key(engine: voice.engine, settings: settings)
             if unit.value?.isActive(job) == true {
                 let engine = try WarmVoiceCache.shared.take(key) ?? makeEngine(voice.engine, key.settings)
                 // A request cancelled while its engine was loading must not use it.

@@ -712,16 +712,16 @@ public final class VoiceGardenEngine: SpeechSynthesizing, @unchecked Sendable {
         }
     }
 
-    /// Synthesizes `text`. When `onAudio` is set, each chunk of audio the engine
-    /// produces is passed to it, at the engine's sample rate, before this returns.
+    /// Synthesizes `text`. When `onAudio` is set, the chunks of audio the engine
+    /// produces are passed to it, at the engine's sample rate, before this returns.
+    /// They arrive as the engine works only while `streamsAudio` is true.
     public func synthesize(_ text: String, voice: String, options: SynthesisOptions = .init(),
                            onAudio: (([Float], Double) -> Void)? = nil) throws -> SpeechAudio {
         let capture = Capture(onAudio: onAudio)
         let context = Unmanaged.passUnretained(capture).toOpaque()
         let _: VoiceGardenRuntime.Empty? = try withExtendedLifetime(capture) {
             try VoiceGardenRuntime.nativeJSON(vg_engine_synthesize(handle, text, voice,
-                options.rate, options.pitch, options.volume, Capture.audio, Capture.boundary, context,
-                onAudio != nil))
+                options.rate, options.pitch, options.volume, Capture.audio, Capture.boundary, context))
         }
         let audio: (data: Data, sampleRate: Double)
         if capture.sampleRate > 0 {
