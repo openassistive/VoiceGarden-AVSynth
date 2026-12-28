@@ -31,7 +31,20 @@ The iOS build keeps the Sherpa-ONNX engine and leaves the desktop engines out: Q
 
 The iOS project compiles the bridge sources itself rather than using the Swift package, because the native library is linked per platform: the Mac links the dylibs in `.native/lib`, iOS links the static archive in `.native/ios`. The sources are the same.
 
-The speech provider extension declares the `com.apple.AudioUnit-Speech` extension point, which is the one iOS uses for speech synthesis providers. The Mac uses `com.apple.AudioUnit`. The app group is `group.org.voicegarden.ios`; it has to exist on the signing team before the app can be built for a device.
+The speech provider extension declares the `com.apple.AudioUnit` extension point, the one Apple's audio unit template and the WWDC23 sample use. The app group is `group.org.voicegarden.ios`; Xcode registers it with the team when it makes the profiles.
+
+### TestFlight
+
+Xcode needs an Apple ID with access to the team (Xcode → Settings → Accounts). With that, automatic signing creates the distribution certificate, registers the app group and makes the profiles.
+
+The App Store Connect app record has to exist first, with the bundle id `org.voicegarden.ios`. Then:
+
+```sh
+./scripts/build-native-ios.sh device release
+./scripts/release-ios.sh 1.0.0 <app-id> [testflight-group]
+```
+
+That archives the app, exports it for App Store Connect and uploads it to TestFlight.
 
 ## Voices and cloning
 

@@ -93,6 +93,11 @@ targets:
         SKIP_INSTALL: YES
         OTHER_LDFLAGS: $(inherited) $(VOICEGARDEN_LINK_FLAGS)
         LD_RUNPATH_SEARCH_PATHS: $(inherited) @executable_path/Frameworks
+      configs:
+        Debug:
+          CODE_SIGN_IDENTITY: "Apple Development"
+        Release:
+          CODE_SIGN_IDENTITY: "Apple Development"
 
   # The host app: Voice Engines, Voice Store, Playground and Privacy.
   VoiceGarden:
@@ -123,6 +128,11 @@ targets:
         CODE_SIGN_ENTITLEMENTS: VoiceGardenIOSApp/VoiceGardenIOSApp.entitlements
         OTHER_LDFLAGS: $(inherited) $(VOICEGARDEN_LINK_FLAGS)
         LD_RUNPATH_SEARCH_PATHS: $(inherited) @executable_path/Frameworks
+      configs:
+        Debug:
+          CODE_SIGN_IDENTITY: "Apple Development"
+        Release:
+          CODE_SIGN_IDENTITY: "Apple Development"
 
   # Drives the app in the simulator and keeps a picture of every screen.
   VoiceGardenUITests:
