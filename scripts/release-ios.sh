@@ -2,9 +2,11 @@
 # Archives the iOS app, exports it for App Store Connect and uploads it to
 # TestFlight.
 #
-# Xcode needs an Apple ID signed in (Xcode → Settings → Accounts) with access to
-# the team. With that, automatic signing creates the distribution certificate,
-# registers the app group and makes the profiles.
+# The release build is signed manually: the App Store profiles carry the app
+# group, and the distribution certificate comes from the keychain. The
+# certificate has to be an "Apple Distribution" one — Xcode → Settings →
+# Accounts → Manage Certificates → + → Apple Distribution creates one with the
+# right keychain permissions.
 #
 # The App Store Connect app record has to exist first, with the bundle id
 # org.voicegarden.ios.

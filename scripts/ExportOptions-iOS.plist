@@ -7,7 +7,16 @@
 	<key>method</key>
 	<string>app-store-connect</string>
 	<key>signingStyle</key>
-	<string>automatic</string>
+	<string>manual</string>
+	<key>signingCertificate</key>
+	<string>iPhone Distribution</string>
+	<key>provisioningProfiles</key>
+	<dict>
+		<key>org.voicegarden.ios</key>
+		<string>VoiceGarden iOS</string>
+		<key>org.voicegarden.ios.AudioUnit</key>
+		<string>VoiceGarden iOS Speech Provider</string>
+	</dict>
 	<key>teamID</key>
 	<string>TRKU383G7Z</string>
 	<key>uploadSymbols</key>
