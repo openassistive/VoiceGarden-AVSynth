@@ -678,6 +678,26 @@ final class TextPiecesTests: XCTestCase {
         XCTAssertEqual(text("abcdefgh ijkl mnop", first: 4, rest: 100), ["abcdefgh ", "ijkl mnop"])
     }
 
+    func testTheFirstPieceIsSizedByTheVoicesPace() {
+        // A voice speaking 16 characters a second holds about a second and a half in
+        // the first piece, so the speech starts at once.
+        XCTAssertEqual(TextPieces.firstCharacters(pace: 16), 24)
+        XCTAssertEqual(TextPieces.firstCharacters(pace: 100), 150)
+        XCTAssertEqual(TextPieces.firstCharacters(pace: 400), TextPieces.firstLength)
+        XCTAssertEqual(TextPieces.firstCharacters(pace: 0), TextPieces.firstLength)
+    }
+
+    func testALaterPieceIsSizedByTheEnginesSpeed() {
+        // An engine as fast as real time gets three seconds of speech per piece.
+        XCTAssertEqual(TextPieces.characters(pace: 16, synthesisSeconds: 1, spokenSeconds: 1), 48)
+        // An engine ten times faster gets the most a piece may hold.
+        XCTAssertEqual(TextPieces.characters(pace: 16, synthesisSeconds: 1, spokenSeconds: 10), TextPieces.maximumLength)
+        // An engine three times slower than real time gets a short piece, so the host
+        // still has audio well inside its ten seconds.
+        XCTAssertEqual(TextPieces.characters(pace: 16, synthesisSeconds: 3, spokenSeconds: 1), 24)
+        XCTAssertEqual(TextPieces.characters(pace: 0, synthesisSeconds: 1, spokenSeconds: 1), TextPieces.maximumLength)
+    }
+
     func testNothingToCut() {
         XCTAssertTrue(TextPieces.ranges(of: "").isEmpty)
         XCTAssertEqual(text("Short.", first: 160, rest: 400), ["Short."])

@@ -215,15 +215,27 @@ final class SpeechJob: @unchecked Sendable {
                 // Some engines only stream at the default rate and pitch, because a
                 // change is applied to the finished audio.
                 let streams = engine.streamsAudio(rate: run.options.rate, pitch: run.options.pitch)
-                let pieces: [NSRange?] = streams ? [nil] : TextPieces.ranges(of: run.text)
+                let string = run.text as NSString
+                let pace = SpeakingPace.charactersPerSecond(paceKey)
                 var seconds = 0.0
-                for piece in pieces {
+                var location = 0
+                var first = true
+                var maximumCharacters = TextPieces.maximumLength
+                while location < string.length {
                     guard !isInterrupted, isCurrent() else { return }
-                    let text = piece.map { (run.text as NSString).substring(with: $0) } ?? run.text
+                    // The first piece is short, so the speech starts at once. The later
+                    // ones are long enough to keep ahead of the host, but no longer than
+                    // the engine can produce in a few seconds.
+                    let limit = first ? TextPieces.firstCharacters(pace: pace) : maximumCharacters
+                    let piece = streams
+                        ? NSRange(location: 0, length: string.length)
+                        : TextPieces.next(of: string, from: location, limit: limit)
+                    let text = string.substring(with: piece)
                     // Each piece's audio follows the pieces before it in the stream.
                     let pieceBase = Int(appendedFrameCount)
                     waitForRoom(outputRate)
                     let chunks = ChunkStream(outputRate: outputRate)
+                    let began = Date()
                     let audio = try engine.synthesize(text, voice: voice, options: run.options) { [self] samples, sampleRate in
                         guard !isInterrupted, isCurrent() else { return }
                         waitForRoom(outputRate)
@@ -241,11 +253,22 @@ final class SpeechJob: @unchecked Sendable {
                     let spoken = Double(audio.samples.count) / audio.sampleRate
                     seconds += spoken
                     // Replace the estimate with the engine's timings when they disagree.
-                    let expected = piece == nil ? predicted : SpeakingPace.estimate(text, voice: paceKey)
+                    let expected = first && streams ? predicted : SpeakingPace.estimate(text, voice: paceKey)
                     if audio.hasMeasuredMarkers || abs(spoken - expected) > 0.08 * spoken {
-                        let measured = piece.map { audio.markers(offsetBy: $0.location) } ?? audio.markers
-                        announce(run.requestMarkers(measured), final: true, base: pieceBase)
+                        announce(run.requestMarkers(audio.markers(offsetBy: piece.location)), final: true, base: pieceBase)
                     }
+                    if streams {
+                        // The whole run was handed over at once.
+                        location = string.length
+                    } else {
+                        // Keep the next piece within what the engine manages, so the
+                        // host always has audio.
+                        let took = Date().timeIntervalSince(began)
+                        maximumCharacters = TextPieces.characters(pace: pace, synthesisSeconds: took,
+                                                                spokenSeconds: spoken)
+                        location = NSMaxRange(piece)
+                    }
+                    first = false
                 }
                 SpeakingPace.record(run.text, seconds: seconds, voice: paceKey)
             }
@@ -271,35 +294,68 @@ final class SpeechJob: @unchecked Sendable {
 /// Cuts a run of spoken text into pieces that an engine returning whole sentences can
 /// synthesize one at a time, so its audio starts arriving long before the run is done.
 enum TextPieces {
-    /// Characters in the first piece. It decides how soon speech starts.
+    /// Characters in the first piece when the voice's pace is unknown.
     static var firstLength = 160
-    /// Characters in the later pieces. They are synthesized while earlier ones play.
+    /// Characters in the later pieces.
     static var maximumLength = 400
+    /// Seconds of speech the first piece should hold. It decides how soon the
+    /// speech starts.
+    static var firstSeconds = 1.5
+    /// Seconds of synthesis a later piece should take. The host has to have audio
+    /// within ten seconds, and it must not run out before the next piece is ready.
+    static var synthesisBudget = 3.0
+
+    /// The characters in a first piece for a voice speaking `pace` characters a second.
+    static func firstCharacters(pace: Double) -> Int {
+        guard pace > 0 else { return firstLength }
+        return max(24, min(firstLength, Int((pace * firstSeconds).rounded())))
+    }
+
+    /// The characters in a later piece, for a voice speaking `pace` characters a
+    /// second and an engine that took `synthesisSeconds` for `spokenSeconds` of speech.
+    static func characters(pace: Double, synthesisSeconds: Double, spokenSeconds: Double) -> Int {
+        guard pace > 0, spokenSeconds > 0.05 else { return maximumLength }
+        // The engine's speed: the seconds of synthesis per second of speech.
+        let speed = max(synthesisSeconds / spokenSeconds, 0.05)
+        let speech = synthesisBudget / speed
+        return max(24, min(maximumLength, Int((pace * speech).rounded())))
+    }
+
+    /// The piece of `text` that starts at `location`: whole sentences while they fit
+    /// in `limit` characters, and whole words when a sentence is longer than that.
+    static func next(of text: NSString, from location: Int, limit: Int) -> NSRange {
+        let remaining = NSRange(location: location, length: text.length - location)
+        guard remaining.length > 0 else { return NSRange(location: location, length: 0) }
+        let grouped = group(of: text, in: remaining, by: .bySentences, first: limit, later: limit)
+        return grouped.first ?? NSRange(location: location, length: 0)
+    }
 
     /// Ranges covering all of `text`, each ending where a sentence begins, or for a
     /// sentence longer than its limit, near a word boundary.
-    static func ranges(of text: String) -> [NSRange] {
+    static func ranges(of text: String, firstCharacters: Int? = nil, maximumCharacters: Int? = nil) -> [NSRange] {
         let string = text as NSString
         guard string.length > 0 else { return [] }
-        return pieces(of: string, in: NSRange(location: 0, length: string.length), by: .bySentences)
+        return group(of: string, in: NSRange(location: 0, length: string.length), by: .bySentences,
+                     first: firstCharacters ?? firstLength, later: maximumCharacters ?? maximumLength)
     }
 
     /// Groups the sentences in `range`, or the words of one sentence longer than its
-    /// limit, into pieces of at most `firstLength`, then `maximumLength`, characters.
-    private static func pieces(of string: NSString, in range: NSRange,
-                               by granularity: NSString.EnumerationOptions) -> [NSRange] {
+    /// limit, into pieces of at most `first`, then `later`, characters.
+    private static func group(of string: NSString, in range: NSRange,
+                              by granularity: NSString.EnumerationOptions,
+                              first: Int, later: Int) -> [NSRange] {
         let starts = starts(in: string, range: range, by: granularity)
         var grouped: [NSRange] = []
         var index = 0
         while index < starts.count - 1 {
             let start = starts[index]
-            let limit = grouped.isEmpty ? firstLength : maximumLength
+            let limit = grouped.isEmpty ? first : later
             var end = index + 1
             while end < starts.count - 1, starts[end + 1] - start <= limit { end += 1 }
             let piece = NSRange(location: start, length: starts[end] - start)
             // A sentence past the limit is cut at word boundaries instead.
             if piece.length > limit, granularity == .bySentences {
-                grouped += pieces(of: string, in: piece, by: .byWords)
+                grouped += group(of: string, in: piece, by: .byWords, first: first, later: later)
             } else {
                 grouped.append(piece)
             }
@@ -356,6 +412,11 @@ enum SpeakingPace {
 
     static func estimate(_ text: String, voice: String) -> Double {
         Double(characters(text)) / (lock.withLock { rates[voice] } ?? fallback)
+    }
+
+    /// How many characters the voice speaks a second.
+    static func charactersPerSecond(_ voice: String) -> Double {
+        lock.withLock { rates[voice] } ?? fallback
     }
 
     static func record(_ text: String, seconds: Double, voice: String) {
