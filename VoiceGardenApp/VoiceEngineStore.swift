@@ -198,7 +198,31 @@ final class VoiceEngineStore: ObservableObject {
         await install(model, forSystemSpeech: true, voiceID: voiceID)
     }
 
+    /// The online voices that need no key, which the quick start offers.
+    var onlineVoices: [Voice] { voiceLists[QuickStartCatalog.freeOnlineEngine] ?? [] }
+
+    /// Loads the online voices, so the quick start can offer them.
+    func loadOnlineVoices() async {
+        guard enabled.contains(QuickStartCatalog.freeOnlineEngine) else { return }
+        await loadVoices(QuickStartCatalog.freeOnlineEngine)
+    }
+
+    /// Installs a voice and registers it with system speech, reporting a failure
+    /// rather than only showing it.
+    func installForQuickStart(_ model: LocalModel) async throws {
+        guard modelOperation == nil else { throw VoiceGardenError("Another installation is in progress.") }
+        try await performInstall(model, forSystemSpeech: true, voiceID: nil)
+    }
+
     private func install(_ model: LocalModel, forSystemSpeech: Bool, voiceID: String?) async {
+        do {
+            try await performInstall(model, forSystemSpeech: forSystemSpeech, voiceID: voiceID)
+        } catch {
+            modelStatus = error.localizedDescription
+        }
+    }
+
+    private func performInstall(_ model: LocalModel, forSystemSpeech: Bool, voiceID: String?) async throws {
         guard modelOperation == nil else { return }
         let signal = InstallCancellation()
         let displayName = model.displayName
@@ -240,6 +264,7 @@ final class VoiceEngineStore: ObservableObject {
             downloadProgress.update(phase: "Refreshing voice catalog…", canCancel: false)
             await reloadModels()
             modelStatus = signal.isCancelled ? "Download cancelled. Install again to resume." : error.localizedDescription
+            throw error
         }
         await loadVoices(model.engine, reload: true)
     }

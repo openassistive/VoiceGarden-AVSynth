@@ -11,6 +11,7 @@ struct VoiceCatalogView: View {
     @State private var service = ""
     @State private var removal: LocalModel?
     @State private var pack: LocalModel?
+    @State private var quickStart = false
 
     private var offlineEngines: [EngineSetup] {
         store.engines.filter { engine in
@@ -83,6 +84,10 @@ struct VoiceCatalogView: View {
                 Task { await store.installVoice(model, voiceID: choice.id) }
             }
         }
+        .sheet(isPresented: $quickStart) {
+            QuickStartView()
+                .environmentObject(store)
+        }
         .confirmationDialog("Remove \(removal?.displayName ?? "voice download")?", isPresented: Binding(
             get: { removal != nil }, set: { if !$0 { removal = nil } }
         ), titleVisibility: .visible) {
@@ -98,6 +103,22 @@ struct VoiceCatalogView: View {
 
     private var offlineVoices: some View {
         VStack(alignment: .leading) {
+            // Set up a voice: the quick start, again
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "sparkles").foregroundStyle(Color.accentColor).font(.title2)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Set up a voice").font(.headline)
+                    Text("A short guided setup: pick a language, pick a voice, and it is installed "
+                         + "and registered with macOS.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer()
+                Button("Set Up a Voice…") { quickStart = true }
+                    .buttonStyle(.borderedProminent)
+            }
+            .padding(12)
+            .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
             HStack {
                 TextField("Search voices by name or language", text: $search)
                 Picker("Engine", selection: $engineFilter) {

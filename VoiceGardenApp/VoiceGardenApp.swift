@@ -7,7 +7,7 @@ struct VoiceGardenApp: App {
     @State private var tab = "Engines"
     @State private var catalogEngine = ""
     @State private var catalogVisit = UUID()
-    @State private var askingAboutAnalytics = false
+    @State private var quickStart = false
 
     var body: some Scene {
         WindowGroup {
@@ -28,16 +28,16 @@ struct VoiceGardenApp: App {
             .frame(minWidth: 720, minHeight: 510)
             .environmentObject(store)
             .task { await store.reloadModels() }
-            .sheet(isPresented: $askingAboutAnalytics) {
-                AnalyticsConsentView { answer in
-                    Analytics.isEnabled = answer
-                    Analytics.promptShown = true
-                    askingAboutAnalytics = false
-                    if answer { store.reportAnalytics() }
-                }
+            .sheet(isPresented: $quickStart) {
+                QuickStartView()
+                    .environmentObject(store)
             }
             .onAppear {
-                if !Analytics.promptShown { askingAboutAnalytics = true }
+                // The quick start is offered until there is a voice and the question
+                // about analytics has been answered.
+                if Analytics.shouldOfferQuickStart(registeredVoices: store.registrations.count) {
+                    quickStart = true
+                }
             }
         }
         .windowStyle(.titleBar)

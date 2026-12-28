@@ -51,6 +51,7 @@ public enum Analytics {
 
     private static let enabledKey = "analytics_enabled"
     private static let promptKey = "analytics_prompt_shown"
+    private static let quickStartKey = "quick_start_shown"
     private static let idKey = "analytics_id"
     private static let queueName = "analytics-queue.jsonl"
 
@@ -68,6 +69,24 @@ public enum Analytics {
     public static var promptShown: Bool {
         get { defaults.bool(forKey: promptKey) }
         set { defaults.set(newValue, forKey: promptKey) }
+    }
+
+    /// Whether the quick start has been run.
+    public static var quickStartShown: Bool {
+        get { defaults.bool(forKey: quickStartKey) }
+        set { defaults.set(newValue, forKey: quickStartKey) }
+    }
+
+    /// Whether the quick start should be offered.
+    ///
+    /// It is offered when it has never been seen, when no VoiceGarden voice is
+    /// registered with system speech yet — someone who never got as far as a voice —
+    /// or when the question about analytics was never answered. Those who have a
+    /// voice go straight to the app, and the Voice Store runs the quick start again.
+    public static func shouldOfferQuickStart(registeredVoices: Int) -> Bool {
+        if !quickStartShown { return true }
+        if registeredVoices == 0 { return true }
+        return !promptShown
     }
 
     /// An anonymous identifier made on this machine. It is not linked to an account,

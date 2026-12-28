@@ -40,40 +40,9 @@ struct PrivacySettingsView: View {
         .frame(width: 460, height: 320)
         .onChange(of: enabled) { _, newValue in
             Analytics.isEnabled = newValue
+            Analytics.promptShown = true
             // The app may hold events the extension queued before the answer.
             if newValue { Analytics.flushQueue() }
         }
-    }
-}
-
-/// The question asked on the first run.
-struct AnalyticsConsentView: View {
-    let onAnswer: (Bool) -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("Send anonymous usage analytics?")
-                .font(.title2)
-            Text("VoiceGarden can send anonymous statistics to help us see which voices are used "
-                 + "and how fast the speech starts. It is off unless you say yes, and you can "
-                 + "change your mind later in Settings.")
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Text("Never sent: the text you speak, voice names, API keys, personal information, "
-                 + "audio, or file paths.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            HStack {
-                Spacer()
-                Button("No, thanks") { onAnswer(false) }
-                    .keyboardShortcut(.cancelAction)
-                Button("Yes, send them") { onAnswer(true) }
-                    .keyboardShortcut(.defaultAction)
-                    .buttonStyle(.borderedProminent)
-            }
-        }
-        .padding(24)
-        .frame(width: 460)
     }
 }

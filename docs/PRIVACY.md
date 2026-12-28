@@ -32,7 +32,8 @@ default, and nothing is sent until you answer yes.
 ### How to control it
 
 - **Enable/disable**: VoiceGarden → Settings… → "Send anonymous usage analytics"
-- **The first run asks once.** The answer is remembered.
+- **The quick start asks once**, on its last page, the first time it is run. The
+  answer is remembered.
 - **Stored setting**: `group.org.voicegarden.mac`, the `analytics_enabled` key
 - **Anonymous ID**: the same group, the `analytics_id` key (a random string made on
   this machine, not linked to any account). Deleting it starts a new one.
