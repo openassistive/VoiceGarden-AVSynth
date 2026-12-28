@@ -508,9 +508,12 @@ public struct SpeechAudio: Sendable {
 
 /// An engine that the system voice can synthesize with and interrupt.
 public protocol SpeechSynthesizing: AnyObject {
-    /// Whether the engine hands over audio in chunks while it synthesizes. When it
-    /// does not, the caller synthesizes long text a few sentences at a time.
-    var streamsAudio: Bool { get }
+    /// Whether the engine hands over audio in chunks while it synthesizes a request
+    /// at this rate and pitch. Some engines apply a rate or a pitch to the finished
+    /// audio, which needs the whole utterance first, so they only stream when both
+    /// are the default. When this is false, the caller synthesizes long text a few
+    /// sentences at a time so the audio still starts early.
+    func streamsAudio(rate: Float, pitch: Float) -> Bool
     /// Synthesizes `text`. When `onAudio` is set, the engine passes it each chunk of
     /// audio, at its own sample rate, as the chunk is produced.
     func synthesize(_ text: String, voice: String, options: SynthesisOptions,
@@ -630,7 +633,9 @@ public final class VoiceGardenEngine: SpeechSynthesizing, @unchecked Sendable {
 
     public func stop() { vg_engine_stop(handle) }
 
-    public var streamsAudio: Bool { vg_engine_streams(handle) }
+    public func streamsAudio(rate: Float, pitch: Float) -> Bool {
+        vg_engine_streams(handle, rate, pitch)
+    }
 
     public func voices(engine: String) throws -> [Voice] {
         struct Item: Decodable {

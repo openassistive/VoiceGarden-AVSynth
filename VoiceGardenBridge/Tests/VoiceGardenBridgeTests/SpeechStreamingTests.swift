@@ -21,7 +21,9 @@ private final class ToneEngine: SpeechSynthesizing {
     /// False models an engine that returns each sentence only when it is complete.
     var streams = true
     /// False models an engine that the caller must feed a few sentences at a time.
-    var streamsAudio = true
+    var deliversAudio = true
+    /// Rates and pitches the engine keeps streaming at. Empty means every one.
+    var streamsOnlyAtDefaultRate = false
     /// True gives each word a timing of its own, as a measured engine does.
     var timesWords = false
     let sampleRate = 24_000.0
@@ -33,6 +35,12 @@ private final class ToneEngine: SpeechSynthesizing {
     var texts: [String] { lock.withLock { spoken } }
 
     func stop() { lock.withLock { stops += 1 } }
+
+    func streamsAudio(rate: Float, pitch: Float) -> Bool {
+        guard deliversAudio else { return false }
+        guard streamsOnlyAtDefaultRate else { return true }
+        return abs(rate - 1) < 0.0001 && abs(pitch - 1) < 0.0001
+    }
 
     func synthesize(_ text: String, voice: String, options: SynthesisOptions,
                     onAudio: (([Float], Double) -> Void)?) throws -> SpeechAudio {
@@ -394,7 +402,7 @@ final class SpeechStreamingTests: XCTestCase {
     func testAnEngineWithoutStreamingGetsTheRunInSentences() throws {
         let engine = ToneEngine()
         engine.streams = false
-        engine.streamsAudio = false
+        engine.deliversAudio = false
         engine.pause = 0.15
         use([engine])
         let unit = try makeUnit()
@@ -413,7 +421,7 @@ final class SpeechStreamingTests: XCTestCase {
     func testMarkersOfPiecesLandOnTheirOwnWords() throws {
         let engine = ToneEngine()
         engine.streams = false
-        engine.streamsAudio = false
+        engine.deliversAudio = false
         engine.timesWords = true
         use([engine])
         let unit = try makeUnit()
@@ -438,6 +446,32 @@ final class SpeechStreamingTests: XCTestCase {
         for delivery in ledger.deliveries {
             XCTAssertGreaterThanOrEqual(delivery.markers.map(\.byteSampleOffset).min() ?? 0, delivery.renderedBytes)
         }
+    }
+
+    func testARunAtAnotherRateIsHandedOverInPieces() throws {
+        // An engine that applies a rate to the finished audio only streams at the
+        // default rate, so a run at another rate has to arrive in pieces.
+        let engine = ToneEngine()
+        engine.streamsOnlyAtDefaultRate = true
+        use([engine])
+        let unit = try makeUnit()
+        let text = (1...6).map { "Sentence number \($0) says something here." }.joined(separator: " ")
+        unit.synthesizeSpeechRequest(try request("<prosody rate=\"125%\">\(text)</prosody>", on: unit))
+        drain(unit)
+        XCTAssertGreaterThan(engine.texts.count, 1, "a run at another rate is handed over in pieces")
+        XCTAssertEqual(engine.texts.joined(), text, "the pieces rebuild the run without gaps")
+        XCTAssertTrue(engine.texts.dropFirst().allSatisfy { $0.utf16.count <= TextPieces.maximumLength })
+    }
+
+    func testARunAtTheDefaultRateIsHandedOverWhole() throws {
+        let engine = ToneEngine()
+        engine.streamsOnlyAtDefaultRate = true
+        use([engine])
+        let unit = try makeUnit()
+        let text = (1...6).map { "Sentence number \($0) says something here." }.joined(separator: " ")
+        unit.synthesizeSpeechRequest(try request(text, on: unit))
+        drain(unit)
+        XCTAssertEqual(engine.texts, [text])
     }
 
     func testAnEngineWithStreamingGetsTheRunWhole() throws {

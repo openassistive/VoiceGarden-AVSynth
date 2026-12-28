@@ -25,7 +25,8 @@ use std::{
 type Audio = extern "C" fn(*const u8, usize, u32, *mut c_void);
 type Boundary = extern "C" fn(*const c_char, f32, f32, *mut c_void);
 enum Engine {
-    /// A factory engine, with whether it hands audio over in chunks while it works.
+    /// A factory engine, with whether it hands audio over while it works. Phonon
+    /// needs its "streaming" credential for that.
     Speech {
         engine: Arc<dyn TtsEngine>,
         streams: bool,
@@ -245,7 +246,7 @@ extern "C" fn vg_engine_create(
             ("sherpaonnx", _) => Engine::Sherpa(Box::new(SherpaOnnxEngine::new(credentials))),
             _ => {
                 let engine = create(id, credentials)?;
-                // Phonon streams only when its "streaming" credential asks for it.
+                // Phonon only streams when its "streaming" credential asks for it.
                 let streams = streams_in_chunks(engine.as_ref())
                     && (engine.engine_id() != "phonon" || switched_on(&fields, "streaming"));
                 Engine::Speech { engine, streams }
@@ -284,11 +285,40 @@ fn streams_in_chunks(engine: &dyn TtsEngine) -> bool {
     matches!(engine.engine_id(), "qwen3-local" | "omnivoice-local" | "phonon")
 }
 
+/// Whether the engine still hands audio over live for a request at this rate and
+/// pitch.
+///
+/// Some engines apply a rate or a pitch to the finished audio, which needs the whole
+/// utterance first, so they only stream when both are the default:
+/// - Phonon stretches the finished audio by the rate, and ignores the pitch.
+/// - Qwen3 stretches and shifts the finished audio by the rate and the pitch.
+///
+/// Sherpa applies the rate in the model itself and shifts the pitch per sentence,
+/// so it keeps streaming. OmniVoice gives the model a duration to aim for, so it
+/// keeps streaming too.
+fn streams_with(engine: &dyn TtsEngine, rate: f32, pitch: f32) -> bool {
+    if !streams_in_chunks(engine) {
+        return false;
+    }
+    let default_rate = (rate - 1.0).abs() < f32::EPSILON;
+    let default_pitch = (pitch - 1.0).abs() < f32::EPSILON;
+    match engine.engine_id() {
+        "phonon" => default_rate,
+        "qwen3-local" => default_rate && default_pitch,
+        _ => true,
+    }
+}
+
+/// Whether the engine hands over audio while it synthesizes a request at this rate
+/// and pitch. A caller that needs audio early can fall back to a few sentences at a
+/// time when this is false.
 #[no_mangle]
-extern "C" fn vg_engine_streams(engine: *const Engine) -> bool {
+extern "C" fn vg_engine_streams(engine: *const Engine, rate: f32, pitch: f32) -> bool {
     match unsafe { &*engine } {
         Engine::Sherpa(engine) => engine.loaded_sample_rate() > 0,
-        Engine::Speech { streams, .. } => *streams,
+        Engine::Speech { engine, streams } => {
+            *streams && streams_with(engine.as_ref(), rate, pitch)
+        }
         Engine::GoogleClone(_) => false,
     }
 }

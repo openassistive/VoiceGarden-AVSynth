@@ -37,8 +37,9 @@ char *vg_provider_speech_plan(const char *text);
 char *vg_engine_create(const char *engine, const char *credentials, vg_engine **out);
 void vg_engine_free(vg_engine *engine);
 void vg_engine_stop(const vg_engine *engine);
-/* True when the engine delivers audio in chunks while it synthesizes. */
-bool vg_engine_streams(const vg_engine *engine);
+/* True when the engine delivers audio in chunks while it synthesizes a request at
+   this rate and pitch. */
+bool vg_engine_streams(const vg_engine *engine, float rate, float pitch);
 char *vg_engine_voices(const vg_engine *engine);
 /* Synthesizes `text`. `audio` receives PCM16 at the engine's rate, or one WAV with a
    zero rate. `boundary` receives word timings when the engine reports them. An engine

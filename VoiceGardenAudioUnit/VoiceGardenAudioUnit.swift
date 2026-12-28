@@ -212,7 +212,10 @@ final class SpeechJob: @unchecked Sendable {
                          final: false, base: base)
                 // An engine that returns whole sentences gets the run a few sentences
                 // at a time, so its audio starts arriving long before the run is done.
-                let pieces: [NSRange?] = engine.streamsAudio ? [nil] : TextPieces.ranges(of: run.text)
+                // Some engines only stream at the default rate and pitch, because a
+                // change is applied to the finished audio.
+                let streams = engine.streamsAudio(rate: run.options.rate, pitch: run.options.pitch)
+                let pieces: [NSRange?] = streams ? [nil] : TextPieces.ranges(of: run.text)
                 var seconds = 0.0
                 for piece in pieces {
                     guard !isInterrupted, isCurrent() else { return }
@@ -632,7 +635,9 @@ public final class VoiceGardenAudioUnit: AVSpeechSynthesisProviderAudioUnit {
             let plan = try ProviderSpeechRun.parse(request.ssmlRepresentation)
             var settings = try VoiceGardenStorage.synthesisSettings(for: voice)
             // A host gives a request ten seconds to deliver audio, so Phonon has to
-            // hand audio over while it works. The wrapper streams Phonon only when asked.
+            // hand audio over while it works. The wrapper streams Phonon only when
+            // asked, and this asks regardless of the choice in Voice Engines: the
+            // ten-second limit applies to system speech either way.
             if voice.engine == "phonon" { settings["streaming"] = "true" }
             let key = WarmVoiceCache.Key(engine: voice.engine, settings: settings)
             if unit.value?.isActive(job) == true {

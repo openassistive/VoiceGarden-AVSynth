@@ -20,10 +20,14 @@ final class LiveSynthesisTests: XCTestCase {
         // Phonon streams only when asked. Without that, a boundary callback makes it
         // buffer the whole utterance first.
         var settings = try VoiceGardenStorage.synthesisSettings(for: voice)
-        XCTAssertFalse(try VoiceGardenEngine(engine: voice.engine, settings: settings).streamsAudio)
+        let buffered = try VoiceGardenEngine(engine: voice.engine, settings: settings)
+        XCTAssertFalse(buffered.streamsAudio(rate: 1, pitch: 1))
         settings["streaming"] = "true"
         let engine = try VoiceGardenEngine(engine: voice.engine, settings: settings)
-        XCTAssertTrue(engine.streamsAudio)
+        XCTAssertTrue(engine.streamsAudio(rate: 1, pitch: 1))
+        // A rate is applied to the finished audio, so Phonon only streams at the
+        // default rate.
+        XCTAssertFalse(engine.streamsAudio(rate: 1.25, pitch: 1))
         // The chunks handed over while it works rebuild the complete audio.
         var chunks: [[Float]] = []
         let audio = try engine.synthesize("This is a Phonon voice.", voice: voice.voice) { samples, rate in
