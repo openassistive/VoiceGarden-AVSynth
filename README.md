@@ -54,6 +54,14 @@ The VoiceGarden speech extension runs without the outgoing network entitlement. 
 
 The probe times out if the macOS speech API stops responding. Compare the service PID and recent `axassetsd` crash reports before and after each run to distinguish a service crash from slow catalogue discovery.
 
+## Privacy
+
+VoiceGarden sends nothing unless you ask it to. The anonymous usage analytics are
+opt-in, off by default, and are asked for once on the first run. The speech
+extension has no network permission at all: it writes counts into the shared app
+group and the app sends them. See [docs/PRIVACY.md](docs/PRIVACY.md) for exactly
+what is and is not collected.
+
 ### Speech requests in the log
 
 The speech extension logs every request it receives from macOS:

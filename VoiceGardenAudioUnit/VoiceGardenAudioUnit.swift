@@ -529,6 +529,10 @@ public final class VoiceGardenAudioUnit: AVSpeechSynthesisProviderAudioUnit {
     private var renderScratch: AVAudioPCMBuffer?
     /// The request whose audio the render block is serving. Guarded by stateLock.
     private var active: SpeechJob?
+    /// The counts of the requests this process served, for the anonymous usage
+    /// analytics. The host makes a new audio unit for each request, so the counts are
+    /// kept for the whole process.
+    private let analytics = SpeechAnalytics.shared
     /// Markers reported while the request handler waits for its audio. Guarded by stateLock.
     private var holdingMarkers = false
     private var pendingMarkers: [(run: Int, final: Bool, markers: [AVSpeechSynthesisMarker])] = []
@@ -692,6 +696,7 @@ public final class VoiceGardenAudioUnit: AVSpeechSynthesisProviderAudioUnit {
     /// the request handler is never left waiting.
     private static func perform(_ request: AVSpeechSynthesisProviderRequest, job: SpeechJob, voice: Voice,
                                 unit: Weak<VoiceGardenAudioUnit>) {
+        var failure: Error?
         do {
             let plan = try ProviderSpeechRun.parse(request.ssmlRepresentation)
             var settings = try VoiceGardenStorage.synthesisSettings(for: voice)
@@ -720,10 +725,11 @@ public final class VoiceGardenAudioUnit: AVSpeechSynthesisProviderAudioUnit {
                 }
             }
         } catch {
+            failure = error
             log.error("Request \(job.id.uuidString, privacy: .public) failed: \(String(describing: error), privacy: .public)")
         }
         job.settle()
-        unit.value?.finish(job)
+        unit.value?.finish(job, failure: failure)
     }
 
     /// Reports markers for a request that is still current. While the request handler
@@ -738,7 +744,6 @@ public final class VoiceGardenAudioUnit: AVSpeechSynthesisProviderAudioUnit {
         }
         if deliverNow { speechSynthesisOutputMetadataBlock?(markers, request) }
     }
-
     /// Delivers the markers held for a request on the request handler's thread. A run
     /// whose final markers arrived needs no estimate.
     private func flushMarkers(for job: SpeechJob, request: AVSpeechSynthesisProviderRequest) {
@@ -754,7 +759,7 @@ public final class VoiceGardenAudioUnit: AVSpeechSynthesisProviderAudioUnit {
         }
     }
 
-    private func finish(_ job: SpeechJob) {
+    private func finish(_ job: SpeechJob, failure: Error?) {
         job.stopAccepting()
         if let first = job.firstAudioDelay {
             let outcome = job.completed ? "finished" : "stopped"
@@ -763,6 +768,25 @@ public final class VoiceGardenAudioUnit: AVSpeechSynthesisProviderAudioUnit {
         } else {
             logRequest(job, "ended after \(milliseconds(job)) ms without audio")
         }
+        record(job, failure: failure)
+    }
+
+    /// Counts the request for the anonymous usage analytics, and sends a summary
+    /// now and then.
+    private func record(_ job: SpeechJob, failure: Error?) {
+        let outcome: SpeechAnalytics.Outcome = failure != nil ? .failed
+            : (job.completed ? .completed : .cancelled)
+        let engine = VoiceGardenStorage.registrations.first(where: { $0.matchesSystemIdentifier(job.voice) })?
+            .voice.engine ?? "unknown"
+        let kind = failure.map { ($0 as? VoiceGardenError)?.kind ?? "Unknown" }
+        analytics.record(engine: engine, voice: job.voice, outcome: outcome,
+                         firstAudioMilliseconds: job.firstAudioDelay.map { Int($0 * 1000) },
+                         failureKind: kind)
+        guard analytics.shouldFlush() else { return }
+        let counts = analytics.drain()
+        guard !counts.isEmpty else { return }
+        let (event, properties) = SpeechAnalytics.event(for: counts)
+        Analytics.track(event, properties)
     }
 
     /// Ends `job` without audio. The host's next render completes the request.

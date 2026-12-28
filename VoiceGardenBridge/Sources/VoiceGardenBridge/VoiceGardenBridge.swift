@@ -5,10 +5,14 @@ import VoiceGardenBridgeC
 public struct VoiceGardenError: LocalizedError {
     public let message: String
     public let isRetryableDownload: Bool
+    /// The runtime's own code for the failure, such as "NetworkError" or
+    /// "ModelNotFound". It is used to classify failures, never to show anything.
+    public let kind: String?
 
-    public init(_ message: String, isRetryableDownload: Bool = false) {
+    public init(_ message: String, isRetryableDownload: Bool = false, kind: String? = nil) {
         self.message = message
         self.isRetryableDownload = isRetryableDownload
+        self.kind = kind
     }
     public var errorDescription: String? { message }
 }
@@ -336,7 +340,8 @@ public enum VoiceGardenRuntime {
         }
         if let detail: Detail = try? wrapperJSON(tts_get_last_error_detail_json(context), fallback: false) {
             return VoiceGardenError(detail.displayMessage,
-                                    isRetryableDownload: isDownload && detail.name == "NetworkError")
+                                    isRetryableDownload: isDownload && detail.name == "NetworkError",
+                                    kind: detail.name)
         }
         return VoiceGardenError("The speech runtime could not complete the request.")
     }

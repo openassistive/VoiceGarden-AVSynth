@@ -1,4 +1,5 @@
 import SwiftUI
+import VoiceGardenBridge
 
 @main
 struct VoiceGardenApp: App {
@@ -6,6 +7,7 @@ struct VoiceGardenApp: App {
     @State private var tab = "Engines"
     @State private var catalogEngine = ""
     @State private var catalogVisit = UUID()
+    @State private var askingAboutAnalytics = false
 
     var body: some Scene {
         WindowGroup {
@@ -26,9 +28,23 @@ struct VoiceGardenApp: App {
             .frame(minWidth: 720, minHeight: 510)
             .environmentObject(store)
             .task { await store.reloadModels() }
+            .sheet(isPresented: $askingAboutAnalytics) {
+                AnalyticsConsentView { answer in
+                    Analytics.isEnabled = answer
+                    Analytics.promptShown = true
+                    askingAboutAnalytics = false
+                    if answer { store.reportAnalytics() }
+                }
+            }
+            .onAppear {
+                if !Analytics.promptShown { askingAboutAnalytics = true }
+            }
         }
         .windowStyle(.titleBar)
         .defaultSize(width: 960, height: 620)
+        Settings {
+            PrivacySettingsView()
+        }
     }
 }
 

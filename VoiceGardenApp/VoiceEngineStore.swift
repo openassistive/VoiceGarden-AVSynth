@@ -42,6 +42,12 @@ final class VoiceEngineStore: ObservableObject {
         if let token = try? PhononCredential.read() {
             applyPhononToken(token)
         }
+        // The launch is reported once the app is up. The events the speech extension
+        // queued while it was running are sent with it.
+        Task { @MainActor in
+            Analytics.track("app_launch", ["os_build": .text(Analytics.osBuild)])
+            Analytics.flushQueue()
+        }
     }
 
     func savePhononToken(_ token: String?) async throws {
@@ -61,6 +67,24 @@ final class VoiceEngineStore: ObservableObject {
     }
 
     func engine(_ id: String) -> EngineSetup? { engines.first { $0.id == id } }
+
+    /// Reports what is set up, for the anonymous usage analytics. Only the kinds of
+    /// engines and the number of models: no names, no paths.
+    func reportAnalytics() {
+        guard Analytics.isEnabled else { return }
+        var installed: [String: Int] = [:]
+        for model in models where model.installed {
+            installed[model.engine, default: 0] += 1
+        }
+        Analytics.track("app_state", [
+            "enabled_engines": .list(enabled.sorted()),
+            "enabled_count": .number(Double(enabled.count)),
+            "installed_models": .number(Double(installed.values.reduce(0, +))),
+            "installed_models_by_engine": .list(installed.map { "\($0.key):\($0.value)" }.sorted()),
+            "voices_registered": .number(Double(registrations.count)),
+            "os_build": .text(Analytics.osBuild),
+        ])
+    }
 
     func settings(_ engine: EngineSetup) -> [String: String] {
         var values = VoiceGardenStorage.settings(for: engine.id)
@@ -85,6 +109,12 @@ final class VoiceEngineStore: ObservableObject {
         if on { enabled.insert(id) } else { enabled.remove(id) }
         VoiceGardenStorage.enabledEngines = enabled
         if registrations.contains(where: { $0.voice.engine == id }) { refreshSystemVoices() }
+        Analytics.track("engines_changed", [
+            "enabled_engines": .list(enabled.sorted()),
+            "enabled_count": .number(Double(enabled.count)),
+            "changed": .text(id),
+            "switched_on": .flag(on),
+        ])
     }
 
     func saveSettings(_ values: [String: String], engine: EngineSetup) {
@@ -155,6 +185,7 @@ final class VoiceEngineStore: ObservableObject {
                     .sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
             }.value
             if VoiceGardenStorage.updateRegistrationNames(using: models) { refreshSystemVoices() }
+            reportAnalytics()
         } catch { modelStatus = error.localizedDescription }
     }
 
