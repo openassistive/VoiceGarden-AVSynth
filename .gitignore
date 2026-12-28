@@ -23,3 +23,6 @@ xcuserdata/
 
 # Generated native runtime
 .native/
+
+# Signing keys and certificates
+signing/
