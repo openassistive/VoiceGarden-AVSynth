@@ -1,6 +1,6 @@
-# VoiceGarden for macOS
+# VoiceGarden for macOS and iOS
 
-VoiceGarden previews and clones voices in the app and registers offline voices with macOS System Speech. The runtime is pinned in `Native/Cargo.toml`, currently to rust-tts-wrapper 1.22.4. The Floravox engine is excluded.
+VoiceGarden previews and clones voices in the app and registers offline voices with the system speech. The runtime is pinned in `Native/Cargo.toml`, currently to rust-tts-wrapper 1.22.4. The Floravox engine is excluded.
 
 ## Build
 
@@ -13,6 +13,25 @@ open VoiceGarden.xcodeproj
 ```
 
 Build and run the **VoiceGarden** scheme with a signing team that can use the app group. The app and speech provider share downloaded models, pronunciation bundles, and voice registrations through that group. Run `swift run VoiceGarden` for the standalone preview UI. Use the Xcode app bundle for system registration.
+
+### iOS
+
+The iOS app lives in the same repository, in its own Xcode project:
+
+```sh
+./scripts/build-native-ios.sh device release
+./scripts/build-native-ios.sh simulator release
+xcodegen generate --spec project-ios.yml
+open VoiceGarden-iOS.xcodeproj
+```
+
+The iOS build keeps the Sherpa-ONNX engine and leaves the desktop engines out: Qwen3, OmniVoice, Pocket and Phonon need the C++ and GGML toolchain that does not build for iOS. `Native/Cargo.toml` keeps them behind the `desktop` feature, which the iOS build leaves off.
+
+`scripts/build-native-ios.sh` fetches the same Sherpa-ONNX and ONNX Runtime XCFrameworks the wrapper uses and links them into the runtime archive, so the app and the speech provider carry one static archive with the whole speech stack.
+
+The iOS project compiles the bridge sources itself rather than using the Swift package, because the native library is linked per platform: the Mac links the dylibs in `.native/lib`, iOS links the static archive in `.native/ios`. The sources are the same.
+
+The speech provider extension declares the `com.apple.AudioUnit-Speech` extension point, which is the one iOS uses for speech synthesis providers. The Mac uses `com.apple.AudioUnit`. The app group is `group.org.voicegarden.ios`; it has to exist on the signing team before the app can be built for a device.
 
 ## Voices and cloning
 
@@ -76,5 +95,7 @@ The speech extension logs every request it receives from macOS:
 ```sh
 log show --last 1h --predicate 'subsystem == "org.voicegarden.mac.AudioUnit"' --style compact
 ```
+
+On iOS the same log lives under `org.voicegarden.ios.AudioUnit`.
 
 A request logs when it arrives, when its first audio was ready, and whether it finished, stopped or was cancelled. A host gives a request ten seconds to deliver audio and then cancels it, so the extension hands over audio while the engine is still working and keeps one engine loaded between requests. `starved on N renders` counts how often the host asked for audio before the next piece was ready. A host that renders offline rather than playing in real time fills each of those with silence, so a large count there is worth a look.

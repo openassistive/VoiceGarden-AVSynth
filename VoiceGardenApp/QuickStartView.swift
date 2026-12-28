@@ -60,7 +60,11 @@ struct QuickStartView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             footer
         }
+        #if os(macOS)
         .frame(width: 620, height: 560)
+        #else
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        #endif
         .task { await load() }
     }
 
@@ -130,26 +134,38 @@ struct QuickStartView: View {
 
     private var languagePage: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("VoiceGarden speaks with voices you download onto this Mac. Pick the language you want to hear.")
+            Text("VoiceGarden speaks with voices you download onto this device. Pick the language you want to hear.")
                 .fixedSize(horizontal: false, vertical: true)
             TextField("Search languages", text: $search)
                 .textFieldStyle(.roundedBorder)
             Toggle("Offline voices only", isOn: $offlineOnly)
             if loading { ProgressView().controlSize(.small) }
-            List(visibleLanguages, selection: $selectedLanguage) { language in
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 8) {
-                        Text(language.nativeName).fontWeight(.medium)
-                        Text(language.englishName).foregroundStyle(.secondary)
-                    }
-                    Text(language.availability).font(.caption).foregroundStyle(.secondary)
-                }
-                .tag(language)
-                .accessibilityLabel("\(language.nativeName), \(language.englishName). \(language.availability)")
-            }
-            .frame(minHeight: 200)
+            languageList
+                .frame(minHeight: 200)
         }
         .padding(24)
+    }
+
+    /// The languages. The Mac picks them in a list with a selection, and iOS in a
+    /// list of buttons, because a plain list on iOS has no selection.
+    @ViewBuilder
+    private var languageList: some View {
+        #if os(macOS)
+        List(visibleLanguages, selection: $selectedLanguage) { language in
+            LanguageRow(language: language)
+                .tag(language)
+        }
+        #else
+        List(visibleLanguages) { language in
+            Button {
+                selectedLanguage = language
+            } label: {
+                LanguageRow(language: language)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        #endif
     }
 
     private var voicePage: some View {
@@ -158,16 +174,33 @@ struct QuickStartView: View {
                 Text("No voice for this language is available yet.")
                     .foregroundStyle(.secondary)
             }
-            List(suggestions, selection: $selectedVoice) { voice in
-                VoiceRow(voice: voice).tag(voice)
-            }
-            .frame(minHeight: 220)
+            voiceList
+                .frame(minHeight: 220)
             Toggle("Show every voice for this language", isOn: $showEverything)
                 .onChange(of: showEverything) { _, _ in rebuildSuggestions() }
             Text("More voices are in the Voice Store.")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .padding(24)
+    }
+
+    @ViewBuilder
+    private var voiceList: some View {
+        #if os(macOS)
+        List(suggestions, selection: $selectedVoice) { voice in
+            VoiceRow(voice: voice).tag(voice)
+        }
+        #else
+        List(suggestions) { voice in
+            Button {
+                selectedVoice = voice
+            } label: {
+                VoiceRow(voice: voice)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        #endif
     }
 
     private var installingPage: some View {
@@ -188,9 +221,9 @@ struct QuickStartView: View {
             VStack(alignment: .leading, spacing: 14) {
                 Text("Your voice is ready")
                     .font(.title2).bold()
-                Text(installed.map { "\($0.title) is installed and registered with macOS." } ?? "")
+                Text(installed.map { "\($0.title) is installed and registered with \(VoiceGardenPlatform.name)." } ?? "")
                     .fixedSize(horizontal: false, vertical: true)
-                Text("To speak with it, turn on Spoken Content in System Settings → Accessibility → Spoken Content, "
+                Text("To speak with it, turn on Spoken Content in \(VoiceGardenPlatform.spokenContent), "
                      + "then choose the voice in the Spoken Content menu.")
                     .font(.callout)
                     .fixedSize(horizontal: false, vertical: true)
@@ -260,6 +293,22 @@ struct QuickStartView: View {
         Analytics.isEnabled = shareUsage
         store.reportAnalytics()
         dismiss()
+    }
+}
+
+/// A language in the quick start's list.
+private struct LanguageRow: View {
+    let language: QuickStartLanguage
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 8) {
+                Text(language.nativeName).fontWeight(.medium)
+                Text(language.englishName).foregroundStyle(.secondary)
+            }
+            Text(language.availability).font(.caption).foregroundStyle(.secondary)
+        }
+        .accessibilityLabel("\(language.nativeName), \(language.englishName). \(language.availability)")
     }
 }
 

@@ -3,10 +3,17 @@ import Foundation
 import VoiceGardenBridgeC
 
 public enum VoiceGardenStorage {
+    #if os(iOS)
+    public static let appGroup = "group.org.voicegarden.ios"
+    public static let voicePrefix = "org.voicegarden.ios.voice."
+    private static let providerPrefix = "org.voicegarden.ios.AudioUnit."
+    public static let changed = Notification.Name("org.voicegarden.ios.voicesChanged")
+    #else
     public static let appGroup = "group.org.voicegarden.mac"
     public static let voicePrefix = "org.voicegarden.mac.voice."
     private static let providerPrefix = "org.voicegarden.mac.AudioUnit."
     public static let changed = Notification.Name("org.voicegarden.mac.voicesChanged")
+    #endif
 
     private static let defaults = UserDefaults(suiteName: appGroup) ?? .standard
     private static let enabledKey = "enabled_engines"

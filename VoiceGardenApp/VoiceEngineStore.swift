@@ -255,7 +255,7 @@ final class VoiceEngineStore: ObservableObject {
                 }
                 VoiceGardenStorage.register(voice)
                 refreshSystemVoices()
-                modelStatus = "Registered \(voice.name). Check System Voices for macOS availability."
+                modelStatus = "Registered \(voice.name). Check System Voices for \(VoiceGardenPlatform.name) availability."
             } else {
                 modelStatus = "Installed \(model.displayName)."
             }
@@ -382,7 +382,8 @@ final class VoiceEngineStore: ObservableObject {
         }
     }
 
-    func isAvailableInMacOS(_ registration: VoiceGardenStorage.Registration) -> Bool {
+    /// Whether the system already offers the registration as a voice.
+    func isAvailableInSystemSpeech(_ registration: VoiceGardenStorage.Registration) -> Bool {
         systemVoiceIdentifiers.contains(where: registration.matchesSystemIdentifier)
     }
 }
@@ -448,9 +449,17 @@ private final class InstallCancellation: @unchecked Sendable {
 }
 
 private enum PhononCredential {
+    private static let service: String = {
+        #if os(macOS)
+        return "org.voicegarden.mac.phonon"
+        #else
+        return "org.voicegarden.ios.phonon"
+        #endif
+    }()
+
     private static let query: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: "org.voicegarden.mac.phonon",
+        kSecAttrService as String: service,
         kSecAttrAccount as String: "hugging-face"
     ]
 

@@ -1,4 +1,6 @@
+#if canImport(AppKit)
 import AppKit
+#endif
 import SwiftUI
 import UniformTypeIdentifiers
 import VoiceGardenBridge
@@ -9,6 +11,7 @@ struct VoiceEnginesView: View {
     let browse: (String) -> Void
 
     var body: some View {
+        #if os(macOS)
         HSplitView {
             List(selection: $selection) {
                 ForEach(store.engines) { engine in
@@ -33,6 +36,25 @@ struct VoiceEnginesView: View {
             }
         }
         .onAppear { if selection == nil { selection = store.engine("sherpaonnx")?.id ?? store.engines.first?.id } }
+        #else
+        NavigationStack {
+            List(store.engines) { engine in
+                NavigationLink {
+                    EngineSettingsView(engine: engine, browse: browse).id(engine.id)
+                } label: {
+                    HStack {
+                        Label(engine.name, systemImage: engine.capabilities.requiresInternet ? "cloud" : "cpu")
+                        Spacer()
+                        if store.enabled.contains(engine.id) {
+                            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                                .accessibilityLabel("Enabled")
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Voice Engines")
+        }
+        #endif
     }
 }
 
@@ -44,6 +66,10 @@ private struct EngineSettingsView: View {
     @State private var huggingFaceToken = ""
     @State private var status = ""
     @State private var working = false
+    #if os(iOS)
+    @State private var importing = false
+    @State private var importField: EngineSetup.Field?
+    #endif
 
     private var usesVoiceStore: Bool {
         ["sherpaonnx", "qwen3-local", "omnivoice-local", "phonon"].contains(engine.id)
@@ -93,8 +119,24 @@ private struct EngineSettingsView: View {
             if !status.isEmpty { Text(status).foregroundStyle(.secondary) }
         }
         .formStyle(.grouped)
+        #if os(macOS)
         .frame(minWidth: 360)
+        #endif
         .onAppear { values = store.settings(engine) }
+        #if os(iOS)
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.audio, .data], allowsMultipleSelection: false) { result in
+            let field = importField
+            importField = nil
+            guard let field else { return }
+            switch result {
+            case .success(let urls):
+                guard let url = urls.first else { return }
+                copyAsset(url, field: field)
+            case .failure(let error):
+                status = error.localizedDescription
+            }
+        }
+        #endif
     }
 
     @ViewBuilder
@@ -130,7 +172,18 @@ private struct EngineSettingsView: View {
                 HStack {
                     Text(value.wrappedValue.isEmpty ? "Choose…" : URL(fileURLWithPath: value.wrappedValue).lastPathComponent)
                         .lineLimit(1)
+                    #if os(macOS)
                     Button("Browse…") { importPath(field) }.disabled(working)
+                    #else
+                    // iOS has no folder picker, so only a file can be chosen.
+                    if field.kind == "filePath" {
+                        Button("Browse…") {
+                            importField = field
+                            importing = true
+                        }
+                        .disabled(working)
+                    }
+                    #endif
                     if !value.wrappedValue.isEmpty {
                         Button("Clear", systemImage: "xmark.circle") { value.wrappedValue = "" }
                             .labelStyle(.iconOnly)
@@ -182,11 +235,19 @@ private struct EngineSettingsView: View {
         } catch { status = error.localizedDescription }
     }
 
+    #if os(macOS)
     private func importPath(_ field: EngineSetup.Field) {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = field.kind == "directoryPath"
         panel.canChooseFiles = !panel.canChooseDirectories
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        copyAsset(url, field: field)
+    }
+    #endif
+
+    /// Copies a chosen file into the app's own storage, so the setting keeps
+    /// working after the picker closes.
+    private func copyAsset(_ url: URL, field: EngineSetup.Field) {
         let folder = "imports/\(engine.id)/\(field.key)/\(UUID().uuidString)"
         working = true
         status = "Copying \(url.lastPathComponent)…"

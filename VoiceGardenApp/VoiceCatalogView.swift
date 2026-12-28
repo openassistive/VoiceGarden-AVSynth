@@ -1,9 +1,12 @@
+#if canImport(AppKit)
 import AppKit
+#endif
 import SwiftUI
 import VoiceGardenBridge
 
 struct VoiceCatalogView: View {
     @EnvironmentObject private var store: VoiceEngineStore
+    @Environment(\.openURL) private var openURL
     @Binding var engineFilter: String
     @State private var search = ""
     @State private var installedOnly = false
@@ -97,7 +100,7 @@ struct VoiceCatalogView: View {
                 Task { await store.uninstall(model) }
             }
         } message: {
-            Text("This removes the downloaded files and removes voices that use them from macOS.")
+            Text("This removes the downloaded files and removes voices that use them from \(VoiceGardenPlatform.name).")
         }
     }
 
@@ -109,7 +112,7 @@ struct VoiceCatalogView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Set up a voice").font(.headline)
                     Text("A short guided setup: pick a language, pick a voice, and it is installed "
-                         + "and registered with macOS.")
+                         + "and registered with \(VoiceGardenPlatform.name).")
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -181,7 +184,9 @@ struct VoiceCatalogView: View {
                 } label: {
                     Label("Manage download", systemImage: "ellipsis.circle").labelStyle(.iconOnly)
                 }
+                #if os(macOS)
                 .menuStyle(.borderlessButton)
+                #endif
                 .fixedSize()
                 .disabled(store.modelOperation != nil)
             }
@@ -215,15 +220,13 @@ struct VoiceCatalogView: View {
     private var systemVoices: some View {
         VStack(alignment: .leading) {
             HStack {
-                Text("Select a VoiceGarden voice in Accessibility → Read & Speak.")
+                Text("Select a VoiceGarden voice in \(VoiceGardenPlatform.spokenContent).")
                     .foregroundStyle(.secondary)
                 Spacer()
-                Button("Open Accessibility Settings") {
-                    if let url = URL(string: "x-apple.systempreferences:com.apple.Accessibility-Settings.extension") {
-                        NSWorkspace.shared.open(url)
-                    }
+                if let url = VoiceGardenPlatform.accessibilitySettings {
+                    Button("Open Accessibility Settings") { openURL(url) }
                 }
-                Button("Check macOS Voices", systemImage: "arrow.clockwise") { store.checkSystemVoices() }
+                Button("Check \(VoiceGardenPlatform.name) Voices", systemImage: "arrow.clockwise") { store.checkSystemVoices() }
                     .labelStyle(.iconOnly)
                     .disabled(store.checkingSystemVoices || store.registrations.isEmpty)
             }
@@ -237,7 +240,7 @@ struct VoiceCatalogView: View {
                                 get: { registration.hasEnglishUSAlias },
                                 set: { store.setEnglishUSAlias($0, for: registration) }
                             ))
-                            .help("Show this voice under English (US) in macOS. It still speaks its original language.")
+                            .help("Show this voice under English (US) in \(VoiceGardenPlatform.name). It still speaks its original language.")
                         }
                     }
                     Spacer()
@@ -259,9 +262,9 @@ struct VoiceCatalogView: View {
 
     private func systemStatus(_ registration: VoiceGardenStorage.Registration) -> String {
         if !store.enabled.contains(registration.voice.engine) { return "Engine disabled" }
-        if store.isAvailableInMacOS(registration) { return "Available in macOS" }
-        if store.checkingSystemVoices { return "Checking macOS…" }
-        return "Registered with VoiceGarden · Awaiting macOS discovery"
+        if store.isAvailableInSystemSpeech(registration) { return "Available in \(VoiceGardenPlatform.name)" }
+        if store.checkingSystemVoices { return "Checking \(VoiceGardenPlatform.name)…" }
+        return "Registered with VoiceGarden · Awaiting \(VoiceGardenPlatform.name) discovery"
     }
 
     private func modelSummary(_ model: LocalModel) -> String {

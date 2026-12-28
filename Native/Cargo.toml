@@ -7,12 +7,27 @@ publish = false
 [lib]
 crate-type = ["staticlib"]
 
+[features]
+default = ["desktop"]
+# The engines that need the desktop toolchain: Qwen3 and OmniVoice (C++ with
+# GGML), Pocket and word alignment (ONNX Runtime) and Phonon (GGML). None of
+# them build for iOS, so the iOS build leaves this off and keeps Sherpa-ONNX.
+desktop = [
+  "rust-tts-wrapper/qwen3-local",
+  "rust-tts-wrapper/omnivoice-local",
+  "rust-tts-wrapper/pocket-timing",
+  "rust-tts-wrapper/phonon",
+  "rust-tts-wrapper/word-align",
+  "rust-tts-wrapper/ssml-phoneme",
+  "dep:ort-sys",
+]
+
 [dependencies]
-rust-tts-wrapper = { git = "https://github.com/AACTools/rust-tts-wrapper.git", rev = "d4c389fa956d0174e09b9de0ab82a28cc0c8dc0a", default-features = false, features = ["avsynth", "cloud", "sherpaonnx", "sherpa-g2p", "qwen3-local", "omnivoice-local", "pocket-timing", "cloning", "word-align", "ssml-phoneme", "phonon"] }
+rust-tts-wrapper = { git = "https://github.com/AACTools/rust-tts-wrapper.git", rev = "d4c389fa956d0174e09b9de0ab82a28cc0c8dc0a", default-features = false, features = ["avsynth", "cloud", "sherpaonnx", "sherpa-g2p", "cloning", "ssml-expand"] }
 floravox-ssml = "=0.8.9"
 # Pocket and Sherpa share the ONNX Runtime already linked by Sherpa. Keep this on
 # the release the wrapper pins.
-ort-sys = { version = "=2.0.0-rc.15", default-features = false, features = ["disable-linking"] }
+ort-sys = { version = "=2.0.0-rc.15", default-features = false, features = ["disable-linking"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"

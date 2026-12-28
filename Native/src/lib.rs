@@ -1,5 +1,6 @@
 mod google_clone;
 mod provider_ssml;
+#[cfg(feature = "desktop")]
 mod qwen_model;
 
 use rust_tts_wrapper::{
@@ -8,10 +9,14 @@ use rust_tts_wrapper::{
     },
     engine::{self, TtsEngine},
     factory,
-    omnivoice_local_engine::{OmniVoiceLocalEngine, OmniVoiceLocalParams},
-    pocket::{PocketConfig, PocketTtsEngine},
     SherpaOnnxEngine,
 };
+#[cfg(feature = "desktop")]
+use rust_tts_wrapper::{
+    omnivoice_local_engine::{OmniVoiceLocalEngine, OmniVoiceLocalParams},
+    pocket::{PocketConfig, PocketTtsEngine},
+};
+
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
@@ -21,6 +26,14 @@ use std::{
     path::Path,
     sync::Arc,
 };
+
+/// The engine name Qwen3 is known by. The Qwen3 support itself is part of the
+/// desktop engines, so the name stays even when the build leaves them out.
+#[cfg(feature = "desktop")]
+const QWEN_ENGINE: &str = "qwen3-local";
+/// The engine name OmniVoice is known by.
+#[cfg(feature = "desktop")]
+const OMNIVOICE_ENGINE: &str = "omnivoice-local";
 
 type Audio = extern "C" fn(*const u8, usize, u32, *mut c_void);
 type Boundary = extern "C" fn(*const c_char, f32, f32, *mut c_void);
@@ -92,10 +105,13 @@ extern "C" fn vg_free_json(ptr: *mut c_char) {
 }
 
 fn create(engine: &str, credentials: &str) -> Result<Arc<dyn TtsEngine>, String> {
+    #[cfg(feature = "desktop")]
     let fields = factory::parse_credentials(credentials);
+    #[cfg(feature = "desktop")]
     let field = |key: &str| fields.get(key).map(String::as_str).unwrap_or_default();
     match engine {
         // Pocket is advertised by the upstream setup schema but has no factory entry.
+        #[cfg(feature = "desktop")]
         "pocket" => {
             let bundle = Path::new(field("bundleDir"));
             let reference = Path::new(field("reference"));
@@ -110,6 +126,7 @@ fn create(engine: &str, credentials: &str) -> Result<Arc<dyn TtsEngine>, String>
         }
         // The upstream factory supports OmniVoice stock voices. The native engine
         // also accepts a reference WAV and transcript for zero-shot cloning.
+        #[cfg(feature = "desktop")]
         "omnivoice-local" if !field("referenceAudio").is_empty() => {
             let (model, codec) = if !field("modelId").is_empty() {
                 omnivoice_files(field("modelId"))
@@ -135,12 +152,13 @@ fn create(engine: &str, credentials: &str) -> Result<Arc<dyn TtsEngine>, String>
     }
 }
 
+#[cfg(feature = "desktop")]
 fn omnivoice_files(model_id: &str) -> Option<(String, String)> {
     let model = sherpa_onnx_models::models().get(model_id)?;
     if !model
         .engines
         .split(',')
-        .any(|engine| engine.trim() == "omnivoice-local")
+        .any(|engine| engine.trim() == OMNIVOICE_ENGINE)
     {
         return None;
     }
@@ -176,6 +194,7 @@ extern "C" fn vg_model_details() -> *mut c_char {
                 }),
             );
         }
+        #[cfg(feature = "desktop")]
         details.insert(
             qwen_model::ID.into(),
             json!({
@@ -191,7 +210,14 @@ extern "C" fn vg_model_details() -> *mut c_char {
 
 #[no_mangle]
 extern "C" fn vg_qwen_model() -> *mut c_char {
-    ffi_json(|| Ok(qwen_model::entry()?.to_json()))
+    #[cfg(feature = "desktop")]
+    {
+        return ffi_json(|| Ok(qwen_model::entry()?.to_json()));
+    }
+    // Without Qwen3 there is no model to report, and the caller treats no model
+    // as "this platform does not have it".
+    #[cfg(not(feature = "desktop"))]
+    ffi_json(|| Ok(Value::Null))
 }
 
 #[no_mangle]
@@ -200,25 +226,38 @@ extern "C" fn vg_qwen_install(
     cancel: Cancel,
     context: *mut c_void,
 ) -> *mut c_char {
-    ffi_json(|| {
-        qwen_model::install(
-            |fraction, stage| {
-                if let Ok(stage) = CString::new(stage) {
-                    progress(fraction, stage.as_ptr(), context);
-                }
-            },
-            || cancel(context),
-        )?;
-        Ok(Value::Null)
-    })
+    #[cfg(feature = "desktop")]
+    {
+        return ffi_json(|| {
+            qwen_model::install(
+                |fraction, stage| {
+                    if let Ok(stage) = CString::new(stage) {
+                        progress(fraction, stage.as_ptr(), context);
+                    }
+                },
+                || cancel(context),
+            )?;
+            Ok(Value::Null)
+        });
+    }
+    #[cfg(not(feature = "desktop"))]
+    {
+        let _ = (progress, cancel, context);
+        ffi_json(|| Err("Qwen3 is not available on this platform.".into()))
+    }
 }
 
 #[no_mangle]
 extern "C" fn vg_qwen_uninstall() -> *mut c_char {
-    ffi_json(|| {
-        qwen_model::uninstall()?;
-        Ok(Value::Null)
-    })
+    #[cfg(feature = "desktop")]
+    {
+        return ffi_json(|| {
+            qwen_model::uninstall()?;
+            Ok(Value::Null)
+        });
+    }
+    #[cfg(not(feature = "desktop"))]
+    ffi_json(|| Err("Qwen3 is not available on this platform.".into()))
 }
 
 #[no_mangle]
@@ -230,15 +269,19 @@ extern "C" fn vg_engine_create(
     ffi_json(|| {
         let id = read(engine);
         let credentials = read(credentials);
+        #[cfg_attr(not(feature = "desktop"), allow(unused_mut))]
         let mut fields = factory::parse_credentials(credentials);
-        let model_credentials;
-        let credentials = if id == qwen_model::ENGINE {
+        #[cfg(feature = "desktop")]
+        let credentials = if id == QWEN_ENGINE {
             qwen_model::credentials(&mut fields)?;
-            model_credentials = serde_json::to_string(&fields).map_err(|e| e.to_string())?;
+            let model_credentials =
+                serde_json::to_string(&fields).map_err(|e| e.to_string())?;
             &model_credentials
         } else {
             credentials
         };
+        #[cfg(not(feature = "desktop"))]
+        let credentials = credentials;
         let engine = match (id, fields.get("clonedVoiceLanguage")) {
             ("google", Some(language)) => {
                 Engine::GoogleClone(google_clone::GoogleClone::new(&fields, language)?)
@@ -471,11 +514,13 @@ extern "C" fn vg_cloning_engines() -> *mut c_char {
 extern "C" fn vg_clone_languages(engine: *const c_char) -> *mut c_char {
     ffi_json(|| {
         let languages: Vec<String> = match read(engine) {
-            "qwen3-local" => rust_tts_wrapper::qwen3_local_support::supported_languages()
+            #[cfg(feature = "desktop")]
+            QWEN_ENGINE => rust_tts_wrapper::qwen3_local_support::supported_languages()
                 .iter()
                 .map(|(_, code, _, _)| (*code).into())
                 .collect(),
-            "omnivoice-local" => {
+            #[cfg(feature = "desktop")]
+            OMNIVOICE_ENGINE => {
                 rust_tts_wrapper::omnivoice_local_support::omnivoice_language_codes()
                     .into_iter()
                     .map(|language| language.bcp47)
@@ -505,9 +550,11 @@ struct CloneRequest {
 #[no_mangle]
 extern "C" fn vg_clone(request: *const c_char) -> *mut c_char {
     ffi_json(|| {
+        #[cfg_attr(not(feature = "desktop"), allow(unused_mut))]
         let mut request: CloneRequest =
             serde_json::from_str(read(request)).map_err(|e| e.to_string())?;
-        if request.engine == qwen_model::ENGINE {
+        #[cfg(feature = "desktop")]
+        if request.engine == QWEN_ENGINE {
             qwen_model::credentials(&mut request.credentials)?;
         }
         let credentials = serde_json::to_string(&request.credentials).map_err(|e| e.to_string())?;

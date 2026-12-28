@@ -139,6 +139,12 @@ private final class PreviewPlayback: NSObject, ObservableObject, AVSpeechSynthes
 
     func play(_ text: String, voice: Voice, options: SynthesisOptions) {
         stop()
+        #if os(iOS)
+        // iOS keeps the app's own audio quiet unless the session asks for it.
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+        try? session.setActive(true)
+        #endif
         let id = active
         busy = true
         status = "Synthesizing…"

@@ -1,6 +1,6 @@
 # Privacy Policy
 
-**VoiceGarden** for macOS is an open-source, non-profit project.
+**VoiceGarden** for macOS and iOS is an open-source, non-profit project.
 
 ## Analytics
 
@@ -10,7 +10,7 @@ default, and nothing is sent until you answer yes.
 
 ### What we collect
 
-- App launch events, with the app version and the macOS build
+- App launch events, with the app version and the system build
 - Which voice engines are enabled, and how many models are installed (counts per
   engine, never model or voice names)
 - Speech requests per voice engine: how many, how many completed, how many were
@@ -31,18 +31,20 @@ default, and nothing is sent until you answer yes.
 
 ### How to control it
 
-- **Enable/disable**: VoiceGarden → Settings… → "Send anonymous usage analytics"
+- **Enable/disable**: VoiceGarden → Settings… → "Send anonymous usage analytics" on
+  macOS, and the Privacy tab on iOS
 - **The quick start asks once**, on its last page, the first time it is run. The
   answer is remembered.
-- **Stored setting**: `group.org.voicegarden.mac`, the `analytics_enabled` key
+- **Stored setting**: `group.org.voicegarden.mac` on macOS and
+  `group.org.voicegarden.ios` on iOS, the `analytics_enabled` key
 - **Anonymous ID**: the same group, the `analytics_id` key (a random string made on
   this machine, not linked to any account). Deleting it starts a new one.
 
 ### The speech extension
 
-The speech extension that macOS loads for system speech has no network permission,
-so it cannot send anything. It writes anonymous counts into the shared app group and
-the app sends them.
+The speech extension that the system loads for system speech has no network
+permission, so it cannot send anything. It writes anonymous counts into the shared
+app group and the app sends them.
 
 ### Data processor
 

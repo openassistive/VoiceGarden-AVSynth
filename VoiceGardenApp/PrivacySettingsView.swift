@@ -1,7 +1,8 @@
 import SwiftUI
 import VoiceGardenBridge
 
-/// The privacy settings, reachable with VoiceGarden → Settings… (⌘,).
+/// The privacy settings, reachable with VoiceGarden → Settings… (⌘,) on the Mac and
+/// with the Privacy tab on iOS.
 ///
 /// The analytics are opt-in. The question is asked once, on the first run, and the
 /// answer can be changed here at any time.
@@ -9,6 +10,18 @@ struct PrivacySettingsView: View {
     @State private var enabled = Analytics.isEnabled
 
     var body: some View {
+        #if os(macOS)
+        form
+            .frame(width: 460, height: 320)
+        #else
+        NavigationStack {
+            form
+                .navigationTitle("Privacy")
+        }
+        #endif
+    }
+
+    private var form: some View {
         Form {
             Section("Anonymous usage analytics") {
                 Toggle("Send anonymous usage analytics", isOn: $enabled)
@@ -37,7 +50,6 @@ struct PrivacySettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 460, height: 320)
         .onChange(of: enabled) { _, newValue in
             Analytics.isEnabled = newValue
             Analytics.promptShown = true

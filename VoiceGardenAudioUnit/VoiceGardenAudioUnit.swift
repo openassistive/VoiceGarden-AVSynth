@@ -1,9 +1,16 @@
 import AVFoundation
+import AudioToolbox
+#if canImport(CoreAudioKit)
 import CoreAudioKit
+#endif
 import os
 import VoiceGardenBridge
 
+#if os(iOS)
+private let log = Logger(subsystem: "org.voicegarden.ios.AudioUnit", category: "speech")
+#else
 private let log = Logger(subsystem: "org.voicegarden.mac.AudioUnit", category: "speech")
+#endif
 
 public class VoiceGardenAudioUnitFactory: NSObject, AUAudioUnitFactory {
     public override init() {
@@ -618,7 +625,7 @@ public final class VoiceGardenAudioUnit: AVSpeechSynthesisProviderAudioUnit {
         get {
             // XPC enumeration reads only stored registration metadata and switches.
             let enabled = VoiceGardenStorage.enabledEngines
-            return VoiceGardenStorage.registrations.flatMap { registration -> [AVSpeechSynthesisProviderVoice] in
+            let voices = VoiceGardenStorage.registrations.flatMap { registration -> [AVSpeechSynthesisProviderVoice] in
                 let voice = registration.voice
                 guard voice.canRegister, enabled.contains(voice.engine) else { return [] }
                 let languages = voice.languageTags
@@ -630,6 +637,7 @@ public final class VoiceGardenAudioUnit: AVSpeechSynthesisProviderAudioUnit {
                     identifier: alias, primaryLanguages: ["en-US"], supportedLanguages: ["en-US"])
                 return [primary, compatibility]
             }
+            return voices
         }
         set {}
     }
