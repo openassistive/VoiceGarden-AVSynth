@@ -61,6 +61,24 @@ VOICEGARDEN_TEST_EDGE=1 VOICEGARDEN_TEST_CLONING=1 swift test
 
 The second command downloads models and lexicons into an isolated directory, checks Edge synthesis, renders a Sherpa voice through the Audio Unit, and makes a local clone with Sherpa Pocket.
 
+### iOS
+
+The UI test drives the app in a simulator: it walks the tabs, installs an offline voice, and speaks with it.
+
+```sh
+xcodebuild -project VoiceGarden-iOS.xcodeproj -scheme VoiceGarden-iOS \
+  -sdk iphonesimulator -destination 'platform=iOS Simulator,name=iPhone 16' \
+  -resultBundlePath /tmp/voicegarden-ios.xcresult test
+```
+
+The screenshots are attached to the test result. Read them with:
+
+```sh
+xcrun xcresulttool export attachments --path /tmp/voicegarden-ios.xcresult --output-path /tmp/shots
+```
+
+The simulator cannot hold the system voice list: `axassetsd` fails to write its "Accessibility" database there, for Apple's own providers too. The voice list and the system speech itself need a device.
+
 ### macOS system speech discovery
 
 On macOS 27.3 beta build `26C5035r`, the speech service crashed while discovering a provider with the outgoing network entitlement. In Apple's `TextToSpeech` framework, `_voices()` completed a Swift continuation with an entitlement error and continued into the successful voice-list response, completing the same continuation a second time. The crash occurred before audio synthesis.

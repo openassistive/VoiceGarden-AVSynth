@@ -32,8 +32,13 @@ schemes:
       targets:
         VoiceGarden: all
         VoiceGardenAudioUnit: all
+        VoiceGardenUITests: [test]
     run:
       config: Debug
+    test:
+      config: Debug
+      targets:
+        - VoiceGardenUITests
     archive:
       config: Release
 
@@ -118,3 +123,17 @@ targets:
         CODE_SIGN_ENTITLEMENTS: VoiceGardenIOSApp/VoiceGardenIOSApp.entitlements
         OTHER_LDFLAGS: $(inherited) $(VOICEGARDEN_LINK_FLAGS)
         LD_RUNPATH_SEARCH_PATHS: $(inherited) @executable_path/Frameworks
+
+  # Drives the app in the simulator and keeps a picture of every screen.
+  VoiceGardenUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: VoiceGardenUITests
+    dependencies:
+      - target: VoiceGarden
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.voicegarden.ios.uitests
+        TEST_TARGET_NAME: VoiceGarden
+        GENERATE_INFOPLIST_FILE: YES

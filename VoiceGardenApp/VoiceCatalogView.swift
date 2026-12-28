@@ -107,32 +107,8 @@ struct VoiceCatalogView: View {
     private var offlineVoices: some View {
         VStack(alignment: .leading) {
             // Set up a voice: the quick start, again
-            HStack(alignment: .top, spacing: 12) {
-                Image(systemName: "sparkles").foregroundStyle(Color.accentColor).font(.title2)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Set up a voice").font(.headline)
-                    Text("A short guided setup: pick a language, pick a voice, and it is installed "
-                         + "and registered with \(VoiceGardenPlatform.name).")
-                        .font(.caption).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer()
-                Button("Set Up a Voice…") { quickStart = true }
-                    .buttonStyle(.borderedProminent)
-            }
-            .padding(12)
-            .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
-            HStack {
-                TextField("Search voices by name or language", text: $search)
-                Picker("Engine", selection: $engineFilter) {
-                    Text("All enabled engines").tag("")
-                    ForEach(offlineEngines) { Text($0.name).tag($0.id) }
-                }
-                Toggle("Downloaded only", isOn: $installedOnly)
-                Button("Refresh", systemImage: "arrow.clockwise") { Task { await store.reloadModels() } }
-                    .labelStyle(.iconOnly)
-                    .disabled(store.modelOperation != nil)
-            }
+            setupCard
+            searchControls
             List(visibleModels) { model in
                 HStack {
                     VStack(alignment: .leading, spacing: 4) {
@@ -154,6 +130,84 @@ struct VoiceCatalogView: View {
                 }
             }
         }
+    }
+
+    /// The card that offers the guided setup.
+    @ViewBuilder
+    private var setupCard: some View {
+        #if os(macOS)
+        HStack(alignment: .top, spacing: 12) {
+            cardText
+            Spacer()
+            setUpButton
+        }
+        #else
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 12) {
+                cardText
+                Spacer()
+            }
+            setUpButton
+        }
+        #endif
+    }
+
+    private var cardText: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: "sparkles").foregroundStyle(Color.accentColor).font(.title2)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Set up a voice").font(.headline)
+                Text("A short guided setup: pick a language, pick a voice, and it is installed "
+                     + "and registered with \(VoiceGardenPlatform.name).")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private var setUpButton: some View {
+        Button("Set Up a Voice…") { quickStart = true }
+            .buttonStyle(.borderedProminent)
+    }
+
+    /// The search field, the engine filter and the refresh button. A phone has no
+    /// room for them side by side.
+    @ViewBuilder
+    private var searchControls: some View {
+        #if os(macOS)
+        HStack {
+            searchField
+            enginePicker
+            Toggle("Downloaded only", isOn: $installedOnly)
+            refreshButton
+        }
+        #else
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                searchField
+                refreshButton
+            }
+            enginePicker
+            Toggle("Downloaded only", isOn: $installedOnly)
+        }
+        #endif
+    }
+
+    private var searchField: some View {
+        TextField("Search voices by name or language", text: $search)
+    }
+
+    private var enginePicker: some View {
+        Picker("Engine", selection: $engineFilter) {
+            Text("All enabled engines").tag("")
+            ForEach(offlineEngines) { Text($0.name).tag($0.id) }
+        }
+    }
+
+    private var refreshButton: some View {
+        Button("Refresh", systemImage: "arrow.clockwise") { Task { await store.reloadModels() } }
+            .labelStyle(.iconOnly)
+            .disabled(store.modelOperation != nil)
     }
 
     @ViewBuilder
@@ -219,17 +273,7 @@ struct VoiceCatalogView: View {
 
     private var systemVoices: some View {
         VStack(alignment: .leading) {
-            HStack {
-                Text("Select a VoiceGarden voice in \(VoiceGardenPlatform.spokenContent).")
-                    .foregroundStyle(.secondary)
-                Spacer()
-                if let url = VoiceGardenPlatform.accessibilitySettings {
-                    Button("Open Accessibility Settings") { openURL(url) }
-                }
-                Button("Check \(VoiceGardenPlatform.name) Voices", systemImage: "arrow.clockwise") { store.checkSystemVoices() }
-                    .labelStyle(.iconOnly)
-                    .disabled(store.checkingSystemVoices || store.registrations.isEmpty)
-            }
+            systemVoicesHeader
             List(store.registrations) { registration in
                 HStack {
                     VStack(alignment: .leading, spacing: 4) {
@@ -244,9 +288,11 @@ struct VoiceCatalogView: View {
                         }
                     }
                     Spacer()
+                    #if os(macOS)
                     Text(store.engine(registration.voice.engine)?.name ?? registration.voice.engine)
                         .foregroundStyle(.secondary)
                     Text(registration.voice.languageTags.joined(separator: ", ")).foregroundStyle(.secondary)
+                    #endif
                     Button("Remove") { store.toggleRegistration(registration.voice) }
                 }
             }
@@ -258,6 +304,36 @@ struct VoiceCatalogView: View {
             }
         }
         .onAppear { store.checkSystemVoices() }
+    }
+
+    @ViewBuilder
+    private var systemVoicesHeader: some View {
+        #if os(macOS)
+        HStack {
+            Text("Select a VoiceGarden voice in \(VoiceGardenPlatform.spokenContent).")
+                .foregroundStyle(.secondary)
+            Spacer()
+            if let url = VoiceGardenPlatform.accessibilitySettings {
+                Button("Open Accessibility Settings") { openURL(url) }
+            }
+            Button("Check \(VoiceGardenPlatform.name) Voices", systemImage: "arrow.clockwise") { store.checkSystemVoices() }
+                .labelStyle(.iconOnly)
+                .disabled(store.checkingSystemVoices || store.registrations.isEmpty)
+        }
+        #else
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Select a VoiceGarden voice in \(VoiceGardenPlatform.spokenContent).")
+                .foregroundStyle(.secondary)
+            HStack {
+                if let url = VoiceGardenPlatform.accessibilitySettings {
+                    Button("Open Accessibility Settings") { openURL(url) }
+                }
+                Button("Check \(VoiceGardenPlatform.name) Voices", systemImage: "arrow.clockwise") { store.checkSystemVoices() }
+                    .labelStyle(.iconOnly)
+                    .disabled(store.checkingSystemVoices || store.registrations.isEmpty)
+            }
+        }
+        #endif
     }
 
     private func systemStatus(_ registration: VoiceGardenStorage.Registration) -> String {
@@ -321,7 +397,9 @@ private struct VoicePackPicker: View {
             Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
         }
         .padding()
+        #if os(macOS)
         .frame(width: 430, height: 400)
+        #endif
     }
 }
 

@@ -56,11 +56,20 @@ struct PlaygroundView: View {
                     .lineLimit(3)
             }
             if let engine = store.engine(engineID) {
+                // A phone has no room for the three sliders side by side.
+                #if os(macOS)
                 HStack {
                     if engine.capabilities.supportsRate { control("Rate", value: $options.rate, range: 0.5...2) }
                     if engine.capabilities.supportsPitch { control("Pitch", value: $options.pitch, range: 0.5...2) }
                     if engine.capabilities.supportsVolume { control("Volume", value: $options.volume, range: 0...1) }
                 }
+                #else
+                VStack(alignment: .leading, spacing: 8) {
+                    if engine.capabilities.supportsRate { control("Rate", value: $options.rate, range: 0.5...2) }
+                    if engine.capabilities.supportsPitch { control("Pitch", value: $options.pitch, range: 0.5...2) }
+                    if engine.capabilities.supportsVolume { control("Volume", value: $options.volume, range: 0...1) }
+                }
+                #endif
             }
 
             HStack {
