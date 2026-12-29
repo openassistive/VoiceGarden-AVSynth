@@ -42,9 +42,16 @@ default, and nothing is sent until you answer yes.
 
 ### The speech extension
 
-The speech extension that the system loads for system speech has no network
-permission, so it cannot send anything. It writes anonymous counts into the shared
-app group and the app sends them.
+The speech extension that the system loads for system speech sends nothing on its
+own. On macOS it has no network permission at all, so it cannot: it writes
+anonymous counts into the shared app group and the app sends them.
+
+On iOS the extension may reach the network, because a voice that needs a cloud
+provider can be offered to the system there. When such a voice is used, the text
+being spoken goes from the extension to that provider, in the same way it goes
+from the app to the provider when the voice is played in the app. The extension
+sends the text to be spoken and nothing else — no voice names, no file paths, no
+personal information.
 
 ### Data processor
 
