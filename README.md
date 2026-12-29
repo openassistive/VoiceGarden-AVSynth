@@ -35,16 +35,16 @@ The speech provider extension declares the `com.apple.AudioUnit` extension point
 
 ### TestFlight
 
-Xcode needs an Apple ID with access to the team (Xcode → Settings → Accounts). With that, automatic signing creates the distribution certificate, registers the app group and makes the profiles.
-
 The App Store Connect app record has to exist first, with the bundle id `org.voicegarden.ios`. Then:
 
 ```sh
 ./scripts/build-native-ios.sh device release
-./scripts/release-ios.sh 1.0.0 <app-id> [testflight-group]
+./scripts/release-ios.sh <app-id> [testflight-group]
 ```
 
-That archives the app, exports it for App Store Connect and uploads it to TestFlight.
+That signs the release build with the App Store profiles, archives it, exports it for App Store Connect, checks the package the way Apple will, and uploads it to TestFlight.
+
+The package check is worth keeping: App Store Connect answers a rejected build with error codes alone, while the check names the problem — a missing `CFBundleDisplayName` in the extension, or an app icon with an alpha channel, are both invisible in the upload result and obvious in the check.
 
 ## Voices and cloning
 
