@@ -100,8 +100,9 @@ xcodebuild -exportArchive -archivePath "$work/VoiceGarden.xcarchive" \
 # Apple checks the package the same way before it accepts the upload, and it
 # explains what is wrong. Running it here saves a round trip.
 metadata=$(security find-generic-password -a "asc:credential:WillWade" -g 2>&1 || true)
-key=$(sed -n 's/.*"key_id":"\([^"]*\)".*/\1/p' <<< "$metadata")
-issuer=$(sed -n 's/.*"issuer_id":"\([^"]*\)".*/\1/p' <<< "$metadata")
+# The metadata names the key twice, so only the first match is the key.
+key=$(sed -n 's/.*"key_id":"\([^"]*\)".*/\1/p' <<< "$metadata" | head -1)
+issuer=$(sed -n 's/.*"issuer_id":"\([^"]*\)".*/\1/p' <<< "$metadata" | head -1)
 if [[ -n "$key" && -n "$issuer" ]]; then
     echo "Validating the package..."
     xcrun altool --validate-app -f "$work/export/VoiceGarden.ipa" -t ios \
