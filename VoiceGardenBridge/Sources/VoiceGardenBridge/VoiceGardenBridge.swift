@@ -78,8 +78,22 @@ public struct Voice: Codable, Identifiable, Hashable, Sendable {
         }.joined(separator: ".")
     }
 
+    /// The engines that speak without the network.
+    public static let offlineEngines: Set<String> =
+        ["sherpaonnx", "qwen3-local", "omnivoice-local", "pocket", "phonon"]
+
+    /// Whether the voice can be offered to the system speech.
+    ///
+    /// The offline engines always can. A cloud engine can on iOS, where the
+    /// speech extension may reach the network, but not on macOS, where the
+    /// extension runs without network access.
     public var canRegister: Bool {
-        ["sherpaonnx", "qwen3-local", "omnivoice-local", "pocket", "phonon"].contains(engine)
+        if Voice.offlineEngines.contains(engine) { return true }
+        #if os(iOS)
+        return VoiceGardenRuntime.needsNetwork(engine)
+        #else
+        return false
+        #endif
     }
 
     public func renamed(to name: String) -> Voice {
@@ -206,6 +220,24 @@ public enum VoiceGardenRuntime {
         let engines: [EngineSetup] = try wrapperJSON(tts_get_engine_setups_json())
         return engines.filter { $0.id != "floravox" }
     }
+
+    /// Whether the engine speaks through the network.
+    ///
+    /// The engine setups say so, and they are kept so the voice list can ask
+    /// without going back to the runtime every time.
+    public static func needsNetwork(_ engine: String) -> Bool {
+        setupLock.lock()
+        defer { setupLock.unlock() }
+        if let setups = setupCache {
+            return setups.first { $0.id == engine }?.capabilities.requiresInternet == true
+        }
+        let setups = (try? engineSetups()) ?? []
+        setupCache = setups
+        return setups.first { $0.id == engine }?.capabilities.requiresInternet == true
+    }
+
+    private static let setupLock = NSLock()
+    private static var setupCache: [EngineSetup]?
 
     public static func models() throws -> [LocalModel] {
         try VoiceGardenStorage.configureRuntime()

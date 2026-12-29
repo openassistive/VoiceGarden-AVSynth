@@ -66,6 +66,7 @@ private struct EngineSettingsView: View {
     @State private var huggingFaceToken = ""
     @State private var status = ""
     @State private var working = false
+    @FocusState private var fieldFocused: Bool
     #if os(iOS)
     @State private var importing = false
     @State private var importField: EngineSetup.Field?
@@ -122,6 +123,7 @@ private struct EngineSettingsView: View {
         #if os(macOS)
         .frame(minWidth: 360)
         #endif
+        .doneAboveKeyboard($fieldFocused)
         .onAppear { values = store.settings(engine) }
         #if os(iOS)
         .fileImporter(isPresented: $importing, allowedContentTypes: [.audio, .data], allowsMultipleSelection: false) { result in
@@ -149,6 +151,7 @@ private struct EngineSettingsView: View {
             SecureField("OAuth access token (Instant Custom Voice)", text: Binding(
                 get: { values["accessToken"] ?? "" }, set: { values["accessToken"] = $0 }
             ))
+            .focused($fieldFocused)
         }
         HStack {
             Button("Save") { save() }
@@ -167,6 +170,7 @@ private struct EngineSettingsView: View {
         switch field.kind {
         case "secret":
             SecureField(label, text: value)
+                .focused($fieldFocused)
         case "filePath", "directoryPath":
             LabeledContent(label) {
                 HStack {
@@ -192,11 +196,13 @@ private struct EngineSettingsView: View {
             }
         case "choice" where field.choices?.isEmpty == false:
             TextField(label, text: value)
+                .focused($fieldFocused)
             Menu("Suggested \(field.label)") {
                 ForEach(field.choices ?? [], id: \.self) { choice in Button(choice) { value.wrappedValue = choice } }
             }
         default:
             TextField(label, text: value)
+                .focused($fieldFocused)
         }
     }
 

@@ -24,6 +24,7 @@ struct QuickStartView: View {
     @State private var installed: QuickStartVoice?
     @State private var shareUsage = false
     @State private var loading = true
+    @FocusState private var searchFocused: Bool
 
     private var visibleLanguages: [QuickStartLanguage] {
         let query = search.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
@@ -65,6 +66,7 @@ struct QuickStartView: View {
         #else
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         #endif
+        .doneAboveKeyboard($searchFocused)
         .task { await load() }
     }
 
@@ -138,6 +140,7 @@ struct QuickStartView: View {
                 .fixedSize(horizontal: false, vertical: true)
             TextField("Search languages", text: $search)
                 .textFieldStyle(.roundedBorder)
+                .focused($searchFocused)
             Toggle("Offline voices only", isOn: $offlineOnly)
             if loading { ProgressView().controlSize(.small) }
             languageList

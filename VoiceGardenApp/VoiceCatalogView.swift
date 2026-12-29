@@ -15,6 +15,7 @@ struct VoiceCatalogView: View {
     @State private var removal: LocalModel?
     @State private var pack: LocalModel?
     @State private var quickStart = false
+    @FocusState private var searchFocused: Bool
 
     private var offlineEngines: [EngineSetup] {
         store.engines.filter { engine in
@@ -66,6 +67,7 @@ struct VoiceCatalogView: View {
             if !store.modelStatus.isEmpty { Text(store.modelStatus).font(.caption).foregroundStyle(.secondary) }
         }
         .padding()
+        .doneAboveKeyboard($searchFocused)
         .onChange(of: engineFilter, initial: true) {
             if let engine = store.engine(engineFilter), engine.capabilities.requiresInternet {
                 service = engine.id
@@ -195,6 +197,7 @@ struct VoiceCatalogView: View {
 
     private var searchField: some View {
         TextField("Search voices by name or language", text: $search)
+            .focused($searchFocused)
     }
 
     private var enginePicker: some View {
@@ -266,7 +269,16 @@ struct VoiceCatalogView: View {
                 Text(error).foregroundStyle(.secondary)
             }
             List(store.voices(service)) { voice in
-                LabeledContent(voice.name, value: voice.languageTags.joined(separator: ", "))
+                HStack {
+                    LabeledContent(voice.name, value: voice.languageTags.joined(separator: ", "))
+                    if voice.canRegister {
+                        Button(store.isRegistered(voice) ? "Remove from System Voices" : "Add to System Voices") {
+                            store.toggleRegistration(voice)
+                        }
+                        .buttonStyle(.bordered)
+                        .font(.caption)
+                    }
+                }
             }
         }
     }

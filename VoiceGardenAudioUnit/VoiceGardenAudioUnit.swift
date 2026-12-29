@@ -533,6 +533,7 @@ public final class VoiceGardenAudioUnit: AVSpeechSynthesisProviderAudioUnit {
     private var emptyBuses: AUAudioUnitBusArray!
     private let stateLock = NSLock()
     private let synthesisQueue = DispatchQueue(label: "org.voicegarden.provider-synthesis", qos: .userInitiated)
+    private let scratchLock = NSLock()
     private var renderScratch: AVAudioPCMBuffer?
     /// The request whose audio the render block is serving. Guarded by stateLock.
     private var active: SpeechJob?
@@ -563,18 +564,36 @@ public final class VoiceGardenAudioUnit: AVSpeechSynthesisProviderAudioUnit {
     public override var inputBusses: AUAudioUnitBusArray { emptyBuses }
 
     public override func allocateRenderResources() throws {
-        guard outputBus.format.channelCount == 1,
-              outputBus.format.commonFormat == .pcmFormatFloat32,
-              let scratch = AVAudioPCMBuffer(pcmFormat: outputBus.format, frameCapacity: maximumFramesToRender) else {
+        guard scratchBuffer() != nil else {
             throw NSError(domain: NSOSStatusErrorDomain, code: Int(kAudioUnitErr_FormatNotSupported))
         }
-        renderScratch = scratch
         try super.allocateRenderResources()
     }
 
     public override func deallocateRenderResources() {
         super.deallocateRenderResources()
+        scratchLock.lock()
         renderScratch = nil
+        scratchLock.unlock()
+    }
+
+    /// The buffer the render block writes into when the host asks for frames
+    /// without a buffer of its own.
+    ///
+    /// A host that renders offline pulls the frames one slice at a time and
+    /// never calls `allocateRenderResources`, so the buffer is made when it is
+    /// first needed rather than only there.
+    private func scratchBuffer() -> AVAudioPCMBuffer? {
+        scratchLock.lock()
+        defer { scratchLock.unlock() }
+        if let renderScratch { return renderScratch }
+        guard outputBus.format.channelCount == 1,
+              outputBus.format.commonFormat == .pcmFormatFloat32,
+              let scratch = AVAudioPCMBuffer(pcmFormat: outputBus.format, frameCapacity: maximumFramesToRender) else {
+            return nil
+        }
+        renderScratch = scratch
+        return scratch
     }
 
     public override var internalRenderBlock: AUInternalRenderBlock {
@@ -583,7 +602,7 @@ public final class VoiceGardenAudioUnit: AVSpeechSynthesisProviderAudioUnit {
             let output = UnsafeMutableAudioBufferListPointer(output)
             guard output.count == 1 else { return kAudioUnitErr_FormatNotSupported }
             if output[0].mData == nil {
-                guard let scratch = self.renderScratch, frameCount <= scratch.frameCapacity,
+                guard let scratch = self.scratchBuffer(), frameCount <= scratch.frameCapacity,
                       let channel = scratch.floatChannelData?[0] else { return kAudioUnitErr_TooManyFramesToProcess }
                 output[0].mData = UnsafeMutableRawPointer(channel)
             }

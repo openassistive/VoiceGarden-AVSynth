@@ -9,6 +9,7 @@ struct PlaygroundView: View {
     @State private var voiceID = ""
     @State private var text = "Welcome to VoiceGarden."
     @State private var options = SynthesisOptions()
+    @FocusState private var textFocused: Bool
 
     private var voices: [Voice] { store.voices(engineID) }
     private var selectedVoice: Voice? { voices.first { $0.id == voiceID } }
@@ -50,6 +51,7 @@ struct PlaygroundView: View {
                 .frame(minHeight: 90)
                 .border(.quaternary)
                 .accessibilityLabel("Text to speak")
+                .focused($textFocused)
             if let range = playback.highlight, let index = Range(range, in: text) {
                 Text(AttributedString(text[..<index.lowerBound])
                      + highlighted(text[index]) + AttributedString(text[index.upperBound...]))
@@ -83,6 +85,7 @@ struct PlaygroundView: View {
             }
         }
         .padding()
+        .doneAboveKeyboard($textFocused)
         .task(id: engineID) {
             if engineID.isEmpty { engineID = store.voiceEngines.first?.id ?? "" }
             else { await store.loadVoices(engineID) }

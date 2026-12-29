@@ -66,6 +66,76 @@ final class VoiceGardenUITests: XCTestCase {
         attach("04-privacy")
     }
 
+    /// The keyboard can be put away again.
+    ///
+    /// iOS has no way out of a text field on its own, so there is a Done button
+    /// above the keyboard.
+    func testTheKeyboardCanBeDismissed() throws {
+        dismissQuickStart()
+        app.buttons["Voice Store"].tap()
+        let search = app.textFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 30), "The voice store did not open")
+        search.tap()
+        search.typeText("english")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10), "The keyboard stayed away")
+
+        let done = app.buttons["Done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 10), "There is no Done button above the keyboard")
+        attach("10-the-keyboard")
+        done.tap()
+
+        XCTAssertFalse(app.keyboards.firstMatch.waitForExistence(timeout: 3),
+                       "The keyboard stayed after Done")
+    }
+
+    /// Adds a voice that needs the network to the system voices.
+    ///
+    /// The Microsoft Edge engine needs no key, so the online list has voices
+    /// without any setup.
+    func testAnOnlineVoiceCanBeAddedToTheSystem() throws {
+        dismissQuickStart()
+
+        // Turn the engine on.
+        app.buttons["Voice Engines"].tap()
+        let engine = app.buttons["Microsoft Edge (Read Aloud)"]
+        XCTAssertTrue(engine.waitForExistence(timeout: 20), "The Edge engine is not listed")
+        engine.tap()
+        let toggle = app.switches["Enable Microsoft Edge (Read Aloud)"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 10), "The engine has no enable switch")
+        // The switch reads 0 or 1, not a string.
+        if "\(String(describing: toggle.value))" == "0" { toggle.tap() }
+
+        // The online voices of that engine.
+        app.buttons["Voice Store"].tap()
+        let online = app.buttons["Online Voices"]
+        XCTAssertTrue(online.waitForExistence(timeout: 30), "The voice store did not open")
+        online.tap()
+        // The picker shows the chosen engine, or a prompt while none is chosen.
+        let picker = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Select an engine")).firstMatch
+        XCTAssertTrue(picker.waitForExistence(timeout: 20), "The engine picker is missing")
+        picker.tap()
+        let edge = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Edge")).firstMatch
+        guard edge.waitForExistence(timeout: 20) else {
+            // The engine was not turned on, so there is nothing to list.
+            throw XCTSkip("The Edge engine is not enabled, so the online list is empty.")
+        }
+        edge.tap()
+
+        // The first voice can be offered to the system.
+        let add = app.buttons["Add to System Voices"].firstMatch
+        guard add.waitForExistence(timeout: 60) else {
+            throw XCTSkip("The online voice list is empty, so there is nothing to add.")
+        }
+        attach("08-an-online-voice")
+        add.tap()
+
+        // It shows up with the system voices.
+        app.buttons["System Voices"].tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Edge")).firstMatch
+            .waitForExistence(timeout: 20), "The voice was not added to the system voices")
+        attach("09-an-online-voice-in-the-system")
+    }
+
     /// Downloads an offline voice, registers it and speaks with it.
     ///
     /// This is the whole loop: the model comes from the registry through the
@@ -105,7 +175,7 @@ final class VoiceGardenUITests: XCTestCase {
         let chosen = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Lessac")).firstMatch
         if !chosen.waitForExistence(timeout: 20) {
             // The playground has not picked the voice yet, so choose it.
-            let picker = app.buttons["Select a voice"]
+            let picker = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Select a voice")).firstMatch
             XCTAssertTrue(picker.waitForExistence(timeout: 20), "The playground has no voice picker")
             picker.tap()
             let item = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Lessac")).firstMatch
